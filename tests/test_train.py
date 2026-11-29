@@ -21,6 +21,8 @@ class TestTrainCli(unittest.TestCase):
             (["--collect", "out", "--model", "file.pt", "--worker", "0", "--width", "32"], "learner flags"),
             (["--output-dir", "unused", "--model", "file.pt"], "require --collect"),
             (["--output-dir", "unused", "--round-episodes", "4"], "unrecognized arguments"),
+            (["--output-dir", "unused", "--champion-share", "0.5"], "unrecognized arguments"),
+            (["--output-dir", "unused", "--warmup-steps", "12"], "unrecognized arguments"),
         )
         for flags, message in cases:
             with self.subTest(flags=flags), mock.patch(
@@ -30,10 +32,10 @@ class TestTrainCli(unittest.TestCase):
                 self.assertIn(message, error.getvalue())
         args = build_arg_parser().parse_args([
             "--output-dir", "run", "--players", "1", "3", "--heads", "2",
-            "--champion-share", "0.5", "--warmup-steps", "12",
+            "--uniform-mix", "0.5", "--batch-decisions", "12",
         ])
         self.assertEqual((args.output_dir, args.player_counts, args.heads), (Path("run"), [1, 3], 2))
-        self.assertEqual((args.champion_share, args.warmup_steps), (0.5, 12))
+        self.assertEqual((args.uniform_mix, args.batch_decisions), (0.5, 12))
 
     def test_missing_dependency_does_not_create_run_directory(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch(

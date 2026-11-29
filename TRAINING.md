@@ -24,7 +24,7 @@ python -m src.cli.train --output-dir runs/smoke --max-updates 2 --max-seconds 90
 
 Check `status.json` for `status: max_updates` and `version: 2`. The update limit is an absolute policy revision, not a count of additional updates. Reuse the directory to resume.
 
-On resume you can change actor and table counts, thread counts, device, precision, `--checkpoint-every`, `--learning-rate`, `--eta`, and `--sync-every`. A new `--learning-rate` changes AdamW's base rate without resetting its moments or its progress through warmup. You can also change `--players`, `--curriculum-share`, `--curriculum-max-distance`, and `--champion-share`. The game, model, and other collection settings stay fixed. Restart standalone collectors if you change `--players`.
+On resume you can change actor and table counts, thread counts, device, precision, `--checkpoint-every`, `--learning-rate`, `--sync-every`, `--eval-every`, `--batch-size`, and `--unroll-steps`. A new `--learning-rate` applies to the next update without resetting AdamW's moments. You can also change `--players`, `--uniform-mix`, and `--batch-decisions`. Restart standalone collectors if you change `--players`. The game and model stay fixed.
 
 ## Start a full run
 
@@ -36,30 +36,11 @@ The default `GameTransformer` has 2,175,224 parameters. Its four blocks use widt
 
 Training defaults to three decks, 21 cards per hand, five required pure sequences, 60 turns per seat, and discard recycling. Two actor processes per learner rank cycle through one-, two-, three-, and four-seat games, with 64 tables per process by default.
 
-Half of starts use the curriculum by default. Curriculum starts take the smaller of two uniform draws from zero through six in solo and from one through six in multiplayer. Distance zero starts with one extra card and ends after one discard. At positive distances, the dealer replaces that many cards in each seat's hand from a shared shoe. The encoder does not receive the curriculum distance. Standard validation and the arena use cold deals.
-
-Use `--auto-curriculum` to start a fresh run at distance 1. Every `--eval-every` revisions, rank 0 runs 48 fixed solo deals at the current distance using the greedy neural policy. You can change the interval on resume. The table gives the minimum wins needed on those 48 deals. It does not estimate win rates in cold play.
-
-| Distance | Curriculum share | Minimum win rate | Wins needed out of 48 |
-| ---: | ---: | ---: | ---: |
-| 1 | 88% | 8% | 4 |
-| 2 | 82% | 6% | 3 |
-| 3 | 75% | 5% | 3 |
-| 4 | 70% | 4% | 2 |
-| 6 | 60% | 2% | 1 |
-| 9 | 50% | 2% | 1 |
-| 14 | 40% | 2% | 1 |
-| 21 (cold) | 45% | None | None |
-
-The share controls how many collection deals use curriculum starts, with earlier distances still in the mix. At distance 21 the trainer stops advancing the curriculum and switches to cold checkpoint validation. All ranks publish the new plan on promotion. Existing matches keep the plan and weights they started with.
-
-Self-play no longer uses 1-ply lookahead or learns from expert targets. Actors sample the masked `GameTransformer` policy with a 2% uniform mix over legal actions by default. The rollout records the action, its behavior log probability, the behavior value, and the hand potential. The learner applies a clipped importance-weighted policy gradient to sampled decisions. `--entropy-weight` defaults to zero.
-
-`--champion-share` defaults to `0.25`. On that fraction of multiplayer deals the online learner plays against `best-model.pt`. One side gets a uniformly chosen seat and the other side gets the rest. The learner is equally likely to be either side. The champion samples without uniform exploration and contributes no training data. The collector loads a new champion for new tables when the file changes. If the file is absent, a non-recording copy of the current policy role fills its seats. Solo deals always use the learner.
+Every game starts with an ordinary shuffled deal. The collecting policy plays every seat and records each action, its behavior log probability, and the behavior value. Actors sample from the masked policy with a 2% uniform mix over legal actions by default. `best-model.pt` is used for evaluation, not collection.
 
 The learner computes targets over the entire seat trajectory from the recorded behavior values. The V-trace target recurrence uses a unit ratio, discount `0.995`, trace cap `0.85`, and zero terminal bootstrap. For each sampled decision, the policy advantage subtracts the current learner value from the V-trace one-step return. The policy gradient uses the clipped online-to-behavior likelihood ratio. The full-trajectory targets do not reevaluate the current policy on omitted steps.
 
-The hand potential counts up to the required number of disjoint qualifying triples. Below quota, a natural pair counts for one quarter of a triple toward the quota or one tenth toward an extra meld slot. At quota, a disjoint extra three-card meld counts for one fifth of a triple. When a hand has more than `cards_in_hand` cards, the potential maximizes over removing one copy of any held face. Neither rule uses card point values. The learner adds `0.995 * next_potential - current_potential` to each nonterminal reward and subtracts the last potential from the terminal utility. The terminal state's potential is zero. Discounted return differs from the unshaped return by the starting potential alone. The scoreboard still uses exact deadwood.
+Intermediate decisions have zero reward. The last decision receives the seat's full game utility. The learner runs one forward pass per update and minimizes policy loss plus weighted value loss minus weighted policy entropy. `--entropy-weight` defaults to zero.
 
 Solo pays `+1` for a declaration and `-1 + 0.60 * f` on a timeout. The fraction `f` is the share of the pure sequence quota recorded by `HandPenalty.qualifying_sequences`, capped at 1. A zero quota gives `f = 1`.
 
@@ -74,19 +55,17 @@ The trainer uses payoffs that sum to exactly zero in floating point. A declarati
 
 The learner drops data more than `--max-policy-lag` revisions old. The default lag limit is 200. It ingests the newest inbox files first on each update and keeps at most eight files from the unprocessed backlog. Each rank samples `--batch-size` trajectories with replacement from one player-count and length bucket. The default batch size is eight. A bucket's weight is its trajectory count. Inside the bucket, a trajectory's sampling weight is `1 / (1 + policy_lag)`. Each sampled trajectory has equal weight in the losses. The learner unrolls up to `--unroll-steps` decisions per trajectory, 20 by default. You can change both settings on resume. For longer trajectories the learner keeps the terminal decision and samples the other positions without replacement. Inverse inclusion weights preserve the expected full-trajectory mean. `trained_decisions` counts the positions that reach the model, not all positions used to compute targets.
 
-The default learning rate is `5e-4`. AdamW uses `learning_rate * min(1, (version + 1) / warmup_steps)` before each update when `--warmup-steps` is positive. The default is 50 updates. Use `--warmup-steps 0` for the full rate from the first update. A run started with `--initial-model` starts at revision zero. A resume keeps the saved revision.
-
-The default anchor weight (`--eta`) is `0.01`. The frozen anchor evaluates the same sampled positions. The default refresh interval (`--anchor-every`) is 2,000 revisions. Cold validation also refreshes the anchor when it promotes a checkpoint. A candidate qualifies by meeting the comparison-weighted score margin, or by scoring above 50% with nonnegative seat-weighted net deadwood and no player count below the lower margin. Training defaults to CPU with BF16 autocast, FP32 master weights, and FP32 loss math. Use `--precision fp32` to disable autocast.
+AdamW uses the configured learning rate from the first update. The default rate is `5e-4`. A run started with `--initial-model` starts at revision zero. A resume keeps the saved revision. Training defaults to CPU with BF16 autocast, FP32 master weights, and FP32 loss math. Use `--precision fp32` to disable autocast.
 
 | File | Contents |
 | --- | --- |
 | `latest-model.pt` | Published weights, game, policy revision, and collection plan. |
-| `best-model.pt` | Cold validation selection or the last model to clear a mastery threshold. Before a promotion, it holds the initial model. |
-| `latest-state.pt` | Learner and anchor weights, optimizer, progress, and sampler state. |
+| `best-model.pt` | The checkpoint cold validation selected. Before a promotion, it holds the initial model. |
+| `latest-state.pt` | Learner weights, optimizer, progress, and sampler state. |
 | `inbox/batch-*.pt` | Complete byte-token rollout batches awaiting ingestion. |
-| `metrics.jsonl` and `status.json` | Update metrics and run status, including collected and trained decisions, throughput, importance ratio, KL, buffer depth, and inbox depth. |
+| `metrics.jsonl` and `status.json` | Update metrics and run status, including collected and trained decisions, throughput, importance ratio, buffer depth, and inbox depth. |
 
-The learner does not save its in-memory rollout buffer. On resume, it refills the buffer from actors and any compatible files still in the inbox. Rollout format 6 drops the expert targets and forced-move flags. Trainer state version 19 stores the collection plan and warmup length. Use `--initial-model` in a new run directory to reuse older Schema 8 weights. Older trainer states and rollout batches from earlier runs are incompatible.
+The learner does not save its in-memory rollout buffer. On resume, it refills the buffer from actors and any compatible files still in the inbox. Rollout format 7 has no hand potential. Trainer state version 20 stores one copy of the weights. Use `--initial-model` in a new run directory to reuse older Schema 8 weights. The trainer does not load older trainer states or rollout batches.
 
 ### Schema 8 tokens
 
@@ -132,7 +111,7 @@ python -m src.cli.train --collect actor-outbox --model latest-model.pt \
   --worker 100 --tables 64 --max-batches 1
 ```
 
-Leave off `--max-batches` for continuous collection. Refresh the actor's model file atomically. Live deals keep their admission weights and caches. Copy completed `batch-*.pt` files to temporary names in the learner inbox, then rename each file to its final name. Transfer each batch once and clear it from the outbox after transfer. A continuous collector pauses while eight or more batches for its worker ID remain in its outbox. The learner rejects incompatible files and discards stale batches.
+Leave off `--max-batches` for continuous collection. Refresh the actor's model file atomically. Live deals keep their admission weights and caches. Collectors can pick up changes to the uniform mix and batch decision count from a newer model revision. Copy completed `batch-*.pt` files to temporary names in the learner inbox, then rename each file to its final name. Transfer each batch once and clear it from the outbox after transfer. A continuous collector pauses while eight or more batches for its worker ID remain in its outbox. The learner rejects incompatible files and discards stale batches.
 
 ## Evaluate a checkpoint
 
@@ -161,7 +140,59 @@ For each checkpoint pair and seed, two-seat matches swap the checkpoints between
 
 A declaration pays the winner the sum of everyone else's deadwood. The other seats each pay their own deadwood. On expiry, each seat scores the table mean deadwood minus its own. The payments sum to zero. Standings report net points and declaration rate per seat. Mean winning turn uses declarations only, and losing deadwood uses non-winning seats only.
 
-When auto-curriculum is off or the distance reaches the hand size, `Trainer.evaluate()` compares the learner to `best-model.pt` at the configured multiplayer counts. Solo-only runs compare declarations and then deadwood on identical seeds. The trainer promotes a checkpoint only if the mean placement score is at least `0.5 + --promote-margin`, mean net points are nonnegative, and no player count scores below `0.5 - --promote-margin`. The default margin is `0.02`. These checks do not use a reference bot.
+`Trainer.evaluate()` compares the learner to `best-model.pt` at the configured multiplayer counts. Solo-only runs compare declarations and then deadwood on identical seeds. The trainer promotes a checkpoint only if its comparison-weighted placement score exceeds 50% and its seat-weighted mean net deadwood is nonnegative. These checks do not use a reference bot.
+
+### Pure self-play on fresh deals
+
+Two local Gloo ranks shared one 16-vCPU learner. Three private 16-vCPU VMs ran 16 collectors each. The learner resumed revision 8,514 and preserved all 32 AdamW moment slots when the trainer state was converted to version 20.
+
+Both stages used ordinary shuffled deals, one through four seats, 32 sampled trajectories per rank, a 28-decision unroll, BF16, and synchronization every two updates. The policy trained without an anchor forward pass. `--eval-every 0` kept evaluation out of both stages.
+
+| Stage | Learning rate | Final revision | Trained decisions | Decisions per second | Dropped batches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First training stage | `2e-5` | 8,976 | 820,974 | 650.73 | 0 |
+| Second training stage | `1.2e-5` | 9,430 | 802,966 | 636.15 | 0 |
+
+Each stage requested 21 minutes. Throughput divides the number of new decisions that reached the learner across both ranks by elapsed training time. It includes replay refill after resume. These were successive stages, not repeated benchmarks.
+
+The first check-in used 384 mirrored matches on seed `4_900_000`. The starting checkpoint took 50.22% of placement comparisons. The second stage resumed the first stage's optimizer state without changing the training policy based on the check-in.
+
+The selection league used seed `5_000_000`, 32 deals per pair and player count, and 1,536 mirrored matches. It ranked checkpoints by overall Elo, then net deadwood per seat. The second stage won selection. Its revision 9,430 weights and matching optimizer state were saved as `locked-gt.pt` and `locked-gt-state.pt` before either holdout.
+
+| Checkpoint | Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Selected checkpoint | 1008.5 | +0.28 | 24.65% | 27.50 | 45.84 |
+| First training stage | 1007.5 | +0.88 | 25.06% | 27.46 | 44.36 |
+| Starting checkpoint | 1000.0 | -1.15 | 25.29% | 28.78 | 43.41 |
+
+The multiplayer holdout used seed `5_400_000` and 24 deals per pair and player count. Its 45 pairs played 17,280 mirrored matches. The untrained checkpoint anchors this league at 1,000 Elo.
+
+| Checkpoint | Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Starting checkpoint | 1605.7 | +20.57 | 32.46% | 29.82 | 42.02 |
+| Phase 8 checkpoint | 1595.3 | +18.08 | 30.92% | 30.24 | 43.00 |
+| Selected checkpoint | 1593.4 | +18.04 | 28.67% | 30.19 | 43.27 |
+| Phase 7 checkpoint | 1580.5 | +16.97 | 28.33% | 31.05 | 44.10 |
+| Learning checkpoint | 1536.3 | +8.88 | 20.23% | 31.77 | 48.04 |
+| Two-learner zero-sum checkpoint | 1518.3 | +5.39 | 17.54% | 32.10 | 49.10 |
+| Single-VM zero-ply checkpoint | 1496.9 | +2.39 | 16.55% | 32.36 | 50.80 |
+| AdamW resume | 1423.9 | -8.83 | 11.88% | 34.80 | 54.15 |
+| Potential and subsampling | 1306.6 | -28.61 | 6.07% | 39.65 | 61.48 |
+| Untrained, revision 0 | 1000.0 | -52.88 | 0.17% | 33.10 | 98.64 |
+
+The 0-ply solo holdout used 1,000 paired 21-card deals starting at seed `5_800_000`. The selected checkpoint completed six more hands than the starting checkpoint. The paired 95% confidence interval ran from a loss of 1.9 to a gain of 3.0 percentage points.
+
+| Checkpoint | Solo completions | Completion rate | Mean utility |
+| --- | ---: | ---: | ---: |
+| Selected checkpoint | 690/1,000 | 69.00% | +0.5595 |
+| Starting checkpoint | 684/1,000 | 68.40% | +0.5498 |
+| Phase 8 checkpoint | 654/1,000 | 65.40% | +0.5077 |
+| Phase 7 checkpoint | 628/1,000 | 62.80% | +0.4697 |
+| Two-learner zero-sum checkpoint | 559/1,000 | 55.90% | +0.3659 |
+| Learning checkpoint | 554/1,000 | 55.40% | +0.3625 |
+| Single-VM zero-ply checkpoint | 515/1,000 | 51.50% | +0.2989 |
+
+Selection did not use either holdout. The holdouts did not change the stored lock. They do not establish that the new checkpoint is stronger than the starting checkpoint.
 
 ### Five-checkpoint cold league on seed 970,000
 

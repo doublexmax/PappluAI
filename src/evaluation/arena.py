@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from array import array
 from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations
 import math
@@ -14,7 +13,7 @@ import torch
 from src.checkpoints.io import file_sha256
 from src.game.environment import GameConfig, Observation, PappluEnv, Phase
 from src.game.multiplayer import MatchConfig, MatchTelemetry, MultiplayerEnv, TerminalSnapshot
-from src.game.outcome import DealOutcome, hand_potential
+from src.game.outcome import DealOutcome
 from src.model.encoding import FIELDS, SCHEMA, encode, legal_mask, validate_game
 from src.model.network import GameTransformer, action_mask, load_checkpoint
 
@@ -27,7 +26,6 @@ class SeatTrace:
     legal: tuple[int, ...]
     action: bytes
     behavior_logp: tuple[float, ...]
-    potential: tuple[float, ...]
     behavior_value: tuple[float, ...]
 
 
@@ -108,14 +106,12 @@ class _TraceDraft:
     legal: list[int] = field(default_factory=list)
     action: bytearray = field(default_factory=bytearray)
     logp: list[float] = field(default_factory=list)
-    potential: array = field(default_factory=lambda: array("f"))
     value: list[float] = field(default_factory=list)
 
     def seal(self) -> SeatTrace:
         return SeatTrace(
             bytes(self.prefix), bytes(self.suffix), tuple(self.cut), tuple(self.legal),
-            bytes(self.action), tuple(self.logp),
-            tuple(self.potential), tuple(self.value),
+            bytes(self.action), tuple(self.logp), tuple(self.value),
         )
 
 
@@ -179,20 +175,16 @@ class _TransformerActor:
             actions = heads.log_policy.argmax(-1).tolist()
             logps = [0.0] * len(actions)
         values = heads.value.tolist() if self.policy.record else None
-        for i, (turn, stream, row, action, logp) in enumerate(zip(turns, streams, encoded, actions, logps)):
+        for i, (stream, row, action, logp) in enumerate(zip(streams, encoded, actions, logps)):
             stream.events = row.events
             trace = stream.trace
             if trace is not None:
-                obs = turn.observation
                 trace.prefix.extend(row.prefix)
                 trace.suffix.extend(row.suffix)
                 trace.cut.append(row.cut)
                 trace.legal.append(row.legal)
                 trace.action.append(action)
                 trace.logp.append(logp)
-                trace.potential.append(hand_potential(
-                    obs.hand, obs.joker, obs.config.required_sequences, obs.config.cards_in_hand,
-                ))
                 trace.value.append(values[i])
         return actions
 

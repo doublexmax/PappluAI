@@ -6,7 +6,6 @@ from itertools import islice
 import json
 from pathlib import Path
 from pstats import SortKey, Stats
-from random import Random
 import resource
 from statistics import median
 from time import perf_counter
@@ -15,7 +14,6 @@ from uuid import UUID
 import torch
 
 from src.evaluation.arena import CheckpointPolicy, Deal, run_matches
-from src.game.environment import GameConfig, PappluEnv
 from src.model.encoding import SCHEMA
 from src.model.network import load_checkpoint
 from src.training.train import Learner, TrainConfig, Trajectories, TrajectoryBatch, _BatchIndex, vtrace
@@ -75,31 +73,9 @@ def update(args: argparse.Namespace) -> dict:
     }
 
 
-def potential(checkpoint: Path) -> dict:
-    from src.game.outcome import hand_potential
-
-    game = load_checkpoint(checkpoint, SCHEMA).game
-    env = PappluEnv(GameConfig.from_dict(game))
-    rng = Random(108)
-    workloads = {}
-    for label, reset in (("cold", env.reset), ("distance_1", env.reset_curriculum), ("distance_0", env.reset_warm_start)):
-        samples = [reset(1, seed=seed) if label == "distance_1" else reset(seed) for seed in range(750_000, 760_000)]
-        rng.shuffle(samples)
-        timings = []
-        for offset in range(0, len(samples), 2000):
-            start = perf_counter()
-            scores = [hand_potential(obs.hand, obs.joker, 5, 21) for obs in samples[offset:offset + 2000]]
-            timings.append(1e6 * (perf_counter() - start) / len(scores))
-            assert all(0 <= score <= 0.75 for score in scores)
-            if label == "distance_0":
-                assert min(scores) == 0.75
-        workloads[label] = {"calls": len(samples), "us_per_call_by_shard": timings, "median_us": median(timings)}
-    return {"errors": 0, "workloads": workloads}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("prepare", "update", "potential"))
+    parser.add_argument("mode", choices=("prepare", "update"))
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--rollouts", type=Path)
     parser.add_argument("--steps", type=int, default=12)
@@ -109,7 +85,7 @@ def main() -> None:
     if args.mode == "prepare":
         prepare(args.checkpoint, args.rollouts)
     else:
-        print(json.dumps(update(args) if args.mode == "update" else potential(args.checkpoint), allow_nan=False))
+        print(json.dumps(update(args), allow_nan=False))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections import Counter
-import copy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from enum import IntEnum
@@ -32,30 +31,22 @@ from src.model.network import GameTransformer, TokenBatch, action_mask, load_che
 from src.model.spec import ModelSpec, TokenSchema
 
 
-STATE_VERSION = 19
-ROLLOUT_FORMAT = 6
+STATE_VERSION = 20
+ROLLOUT_FORMAT = 7
 VALIDATION_SEED = 30_000_001
 OUTBOX_LIMIT = 8
 LENGTH_BUCKET = 8
 DISCOUNT = 0.995
 TUNABLE = {
     "actors", "tables", "torch_threads", "actor_threads", "device", "precision", "checkpoint_every",
-    "learning_rate", "eta", "sync_every", "eval_every", "plan", "batch_size", "unroll_steps",
+    "learning_rate", "sync_every", "eval_every", "plan", "batch_size", "unroll_steps",
 }
-LIVE_PLAN = ("curriculum_share", "curriculum_max_distance", "champion_share")
-TUNABLE_PLAN = ("player_counts", *LIVE_PLAN)
-MASTERY_LADDER = {
-    1: (0.88, 0.08), 2: (0.82, 0.06), 3: (0.75, 0.05), 4: (0.70, 0.04),
-    6: (0.60, 0.02), 9: (0.50, 0.02), 14: (0.40, 0.02),
-}
+TUNABLE_PLAN = ("player_counts", "uniform_mix", "batch_decisions")
 
 
 @dataclass(frozen=True)
 class CollectPlan:
     player_counts: tuple[int, ...] = (1, 2, 3, 4)
-    curriculum_share: float = 0.50
-    curriculum_max_distance: int = 6
-    champion_share: float = 0.25
     uniform_mix: float = 0.02
     batch_decisions: int = 8192
 
@@ -67,12 +58,8 @@ class CollectPlan:
             or len(set(counts)) != len(counts)
         ):
             raise ValueError("player_counts must be distinct integers in 1..6")
-        for name in ("curriculum_share", "champion_share", "uniform_mix"):
-            value = getattr(self, name)
-            if type(value) not in (int, float) or not 0 <= value <= 1:
-                raise ValueError(f"{name} must be in [0, 1]")
-        if type(self.curriculum_max_distance) is not int or self.curriculum_max_distance < 1:
-            raise ValueError("curriculum_max_distance must be positive")
+        if type(self.uniform_mix) not in (int, float) or not 0 <= self.uniform_mix <= 1:
+            raise ValueError("uniform_mix must be in [0, 1]")
         if type(self.batch_decisions) is not int or not 1 <= self.batch_decisions <= 262_144:
             raise ValueError("batch_decisions must be in 1..262144")
 
@@ -81,11 +68,6 @@ class CollectPlan:
         for players in self.player_counts:
             if players > 1:
                 MatchConfig(game, players)
-        if self.curriculum_share:
-            if game.cards_in_hand < 3:
-                raise ValueError("curriculum needs at least three cards per hand")
-            if self.curriculum_max_distance > game.cards_in_hand:
-                raise ValueError("curriculum_max_distance exceeds the hand size")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -100,17 +82,7 @@ class CollectPlan:
         rng = Random(nonce)
         while True:
             for players in self.player_counts:
-                start = None
-                if rng.random() < self.curriculum_share:
-                    low = int(players > 1)
-                    start = min(rng.randint(low, self.curriculum_max_distance),
-                                rng.randint(low, self.curriculum_max_distance))
-                seed = rng.getrandbits(63)
-                seats = (0,) * players
-                if players > 1 and self.champion_share and rng.random() < self.champion_share:
-                    focal, majority = rng.randrange(players), rng.randrange(2)
-                    seats = tuple(majority if seat == focal else 1 - majority for seat in range(players))
-                yield Deal(seed, seats, start)
+                yield Deal(rng.getrandbits(63), (0,) * players)
 
 
 @dataclass(frozen=True)
@@ -130,40 +102,35 @@ class TrainConfig:
     min_buffer_decisions: int = 20_000
     max_policy_lag: int = 200
     learning_rate: float = 5e-4
-    warmup_steps: int = 50
     weight_decay: float = 1e-4
     grad_clip: float = 1.0
     value_weight: float = 1.0
     rho_bar: float = 1.0
     c_bar: float = 0.85
-    eta: float = 0.01
     entropy_weight: float = 0.0
-    anchor_every: int = 2000
     sync_every: int = 1
     publish_every: int = 25
     checkpoint_every: int = 500
     eval_every: int = 2000
     eval_deals: int = 64
-    auto_curriculum: bool = False
-    promote_margin: float = 0.02
 
     def __post_init__(self) -> None:
         self.plan.validate(self.game)
         for name in (
             "tables", "torch_threads", "actor_threads", "batch_size", "unroll_steps", "buffer_decisions",
-            "min_buffer_decisions", "max_policy_lag", "anchor_every", "sync_every",
+            "min_buffer_decisions", "max_policy_lag", "sync_every",
             "publish_every", "checkpoint_every", "eval_deals",
         ):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
-        for name in ("seed", "actors", "eval_every", "warmup_steps"):
+        for name in ("seed", "actors", "eval_every"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
         for name in (
             "learning_rate", "weight_decay", "grad_clip", "value_weight", "rho_bar",
-            "c_bar", "eta", "entropy_weight", "promote_margin",
+            "c_bar", "entropy_weight",
         ):
             value = getattr(self, name)
             if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
@@ -176,14 +143,6 @@ class TrainConfig:
             raise ValueError("publish_every exceeds max_policy_lag")
         if self.precision not in ("fp32", "bf16"):
             raise ValueError("precision must be fp32 or bf16")
-        if type(self.auto_curriculum) is not bool:
-            raise ValueError("auto_curriculum must be a boolean")
-        if self.auto_curriculum and (
-            not self.eval_every or self.game.cards_in_hand < 3
-            or self.plan.curriculum_max_distance not in (*MASTERY_LADDER, self.game.cards_in_hand)
-            or self.plan.curriculum_max_distance > self.game.cards_in_hand
-        ):
-            raise ValueError("auto_curriculum requires periodic evaluation and a valid mastery distance")
 
     @classmethod
     def from_dict(cls, data: dict) -> TrainConfig:
@@ -223,7 +182,6 @@ class Trajectories:
     legal: Tensor
     action: Tensor
     behavior_logp: Tensor
-    potential: Tensor
     behavior_value: Tensor
 
     @property
@@ -252,7 +210,6 @@ class Trajectories:
             torch.tensor([bits for row in traces for bits in row.legal], dtype=torch.int64),
             _bytes_tensor(b"".join(row.action for row in traces), (-1,)),
             torch.tensor([logp for row in traces for logp in row.behavior_logp], dtype=torch.float32),
-            torch.tensor([value for row in traces for value in row.potential], dtype=torch.float32),
             torch.tensor([value for row in traces for value in row.behavior_value], dtype=torch.float32),
         )
 
@@ -291,7 +248,7 @@ class Trajectories:
             ("prefix", torch.uint8, (schema.fields,)), ("prefix_end", torch.int64, ()),
             ("suffix", torch.uint8, (schema.suffix_tokens, schema.fields)), ("decision_end", torch.int64, ()),
             ("cut", torch.int16, ()), ("legal", torch.int64, ()), ("action", torch.uint8, ()),
-            ("behavior_logp", torch.float32, ()), ("potential", torch.float32, ()), ("behavior_value", torch.float32, ()),
+            ("behavior_logp", torch.float32, ()), ("behavior_value", torch.float32, ()),
         ):
             col = getattr(self, name)
             if (
@@ -305,7 +262,7 @@ class Trajectories:
         if any(len(col) != streams for col in (self.utility, self.prefix_end, self.decision_end)):
             raise ValueError("invalid rollout trajectory column lengths")
         if any(len(col) != decisions for col in (
-            self.suffix, self.cut, self.legal, self.behavior_logp, self.potential, self.behavior_value,
+            self.suffix, self.cut, self.legal, self.behavior_logp, self.behavior_value,
         )):
             raise ValueError("invalid rollout decision column lengths")
         lengths, prefix_lengths = (
@@ -338,8 +295,6 @@ class Trajectories:
             raise ValueError("rollout has a pointer outside the action space")
         if not bool(((self.behavior_logp >= -104) & (self.behavior_logp <= 0)).all()):
             raise ValueError("invalid rollout behavior log-probabilities")
-        if not bool(((self.potential >= 0) & (self.potential <= 0.75)).all()):
-            raise ValueError("invalid rollout potential")
         if not bool(self.behavior_value.isfinite().all()):
             raise ValueError("invalid rollout behavior values")
         if not bool((self.utility.abs() <= 1).all()):
@@ -382,12 +337,6 @@ def collect(
     policy = TransformerPolicy(checkpoint.network, game, sample=True, uniform_mix=plan.uniform_mix,
                                precision=precision, record=True)
     del checkpoint
-    model_dir = model_path.parent
-    if model_dir.name.startswith("rank-") and model_dir.name[5:].isdecimal():
-        model_dir = model_dir.parent
-    champion_path = model_dir / "best-model.pt"
-    champion = None
-    champion_stamp = None
     active: Counter[int] = Counter()
     admitted: dict[int, int] = {}
     pending: dict[int, _Completed] = {}
@@ -407,43 +356,22 @@ def collect(
                     if (
                         snapshot.meta.get("run_id") != run or snapshot.game != game.to_dict()
                         or snapshot.network.spec != spec
-                        or updated != replace(plan, **{key: getattr(updated, key) for key in LIVE_PLAN})
+                        or updated != replace(plan, **{key: getattr(updated, key)
+                                                       for key in ("uniform_mix", "batch_decisions")})
                     ):
                         raise ValueError("collection checkpoint changed run, game, fixed plan fields, or model shape")
                     if snapshot.version > revision:
                         revision = snapshot.version
-                        if updated != plan:
-                            updated.validate(game)
-                            plan = updated
-                            queue = plan.deals(f"{nonce}:{revision}")
+                        plan = updated
                         policy = TransformerPolicy(snapshot.network, game, sample=True, uniform_mix=plan.uniform_mix,
                                                    precision=precision, record=True)
                     stamp = new_stamp
             yield next(queue)
 
     def admit(deal: Deal) -> tuple[TransformerPolicy, ...]:
-        nonlocal champion, champion_stamp
         admitted[deal.seed] = revision
         active[revision] += 1
-        if 1 not in deal.seats:
-            return (policy,)
-        try:
-            new_stamp = fingerprint(champion_path)
-        except FileNotFoundError:
-            new_stamp = None
-        if champion is None or new_stamp != champion_stamp or (
-            new_stamp is None and champion.network is not policy.network
-        ):
-            network = policy.network
-            if new_stamp is not None:
-                snapshot = load_checkpoint(champion_path, SCHEMA, device)
-                if snapshot.game != game.to_dict() or snapshot.network.spec != spec:
-                    raise ValueError("champion checkpoint changed game or model shape")
-                network = snapshot.network
-            champion = TransformerPolicy(network, game, sample=True, uniform_mix=0.0,
-                                         precision=precision, record=False)
-            champion_stamp = new_stamp
-        return policy, champion
+        return (policy,)
 
     def at_limit() -> bool:
         return max_batches is not None and totals["batches"] >= max_batches
@@ -492,7 +420,6 @@ class _SeatTrajectory:
     action: Tensor
     behavior_logp: Tensor
     utility: Tensor
-    potential: Tensor
     behavior_value: Tensor
 
 
@@ -531,8 +458,6 @@ class TrajectoryBatch:
         valid = steps <= terminal
         reward = (steps == terminal) * torch.stack([seat.utility for seat in seats])[:, None]
         discount = (steps < terminal).float() * DISCOUNT
-        potential = pack("potential")
-        reward += discount * torch.roll(potential, -1, dims=1) - potential
         tokens = TokenBatch(pack("prefix"), pack("suffix"), pack("cut").long(),
                             action_mask(pack("legal"), SCHEMA.num_actions))
         return cls(tokens, action, pack("behavior_logp"), pack("behavior_value"), reward, discount, valid)
@@ -569,7 +494,7 @@ class _BatchIndex:
             seat = _SeatTrajectory(
                 batch.prefix[prefix_start:prefix_end], batch.suffix[span], batch.cut[span],
                 batch.legal[span], batch.action[span], batch.behavior_logp[span], batch.utility[row],
-                batch.potential[span], batch.behavior_value[span],
+                batch.behavior_value[span],
             )
             buckets.setdefault((players, (end - start - 1) // LENGTH_BUCKET), []).append(seat)
             start, prefix_start = end, prefix_end
@@ -665,7 +590,6 @@ class LearnStats:
     value_loss: float
     entropy: float
     mean_rho: float
-    kl_anchor: float
     grad_norm: float
     trained_steps: int
 
@@ -784,7 +708,6 @@ class Learner:
         if group.size > 1 and self.device.type != "cpu":
             raise ValueError("distributed learning requires a CPU learner")
         self.online = online.to(self.device, dtype=torch.float32)
-        self.anchor = copy.deepcopy(self.online).eval().requires_grad_(False)
         self._step_rng = torch.Generator()
         self._parameters = tuple(self.online.parameters())
         self.optimizer = torch.optim.AdamW(
@@ -795,12 +718,8 @@ class Learner:
     @torch.no_grad()
     def synchronize(self) -> None:
         if self.group.size > 1:
-            for model in (self.online, self.anchor):
-                for parameter in model.parameters():
-                    dist.broadcast(parameter, src=0)
-
-    def refresh_anchor(self) -> None:
-        self.anchor.load_state_dict(self.online.state_dict())
+            for parameter in self._parameters:
+                dist.broadcast(parameter, src=0)
 
     def update(self, batch: TrajectoryBatch, *, skip_grad_sync: bool = False) -> LearnStats:
         config, device = self.config, self.device
@@ -820,57 +739,47 @@ class Learner:
         self.online.train()
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=config.precision == "bf16"):
             heads = self.online.unroll(tokens)
-            with torch.no_grad():
-                log_anchor = self.anchor.unroll(tokens).log_policy
         advantage = advantage + behavior_value - heads.value.detach()
         legal, log_pi = tokens.legal, heads.log_policy
         taken = log_pi.gather(-1, action.unsqueeze(-1)).squeeze(-1)
         ratio = taken.detach() - behavior
         rho = ratio.clamp(max=math.log(config.rho_bar)).exp()
         probabilities = log_pi.exp()
-        divergence = (probabilities * (log_pi - log_anchor).masked_fill(~legal, 0)).sum(-1)
         masked_log_pi = log_pi.masked_fill(~legal, 0)
         entropy = -(probabilities * masked_log_pi).sum(-1)
 
         def per_trajectory(x: Tensor) -> Tensor:
             return (x.masked_fill(weights == 0, 0) * weights).sum(dim=1).mean()
 
-        kl = per_trajectory(divergence)
         entropy = per_trajectory(entropy)
         policy_loss = per_trajectory(-(rho * advantage * taken))
         value_loss = 0.5 * per_trajectory((targets - heads.value).square())
-        loss = policy_loss + config.value_weight * value_loss + config.eta * kl - config.entropy_weight * entropy
+        loss = policy_loss + config.value_weight * value_loss - config.entropy_weight * entropy
         self.optimizer.zero_grad(set_to_none=True)
         loss.backward()
         if not skip_grad_sync:
             self.group.average_gradients(self._parameters)
         norm = torch.nn.utils.clip_grad_norm_(self._parameters, config.grad_clip, error_if_nonfinite=True)
-        progress = min(1.0, (self.version + 1) / config.warmup_steps) if config.warmup_steps else 1.0
-        for group in self.optimizer.param_groups:
-            group["lr"] = config.learning_rate * progress
         self.optimizer.step()
         self.version += 1
-        if not skip_grad_sync and self.version % config.anchor_every == 0:
-            self.refresh_anchor()
         return LearnStats(
             float(loss.detach()), float(policy_loss.detach()), float(value_loss.detach()),
-            float(entropy.detach()), float(per_trajectory(ratio.double().exp())), float(kl.detach()), float(norm),
+            float(entropy.detach()), float(per_trajectory(ratio.double().exp())), float(norm),
             int(sample.weight.count_nonzero()),
         )
 
     def state_dict(self) -> dict:
         return {
             "version": self.version, "online": self.online.state_dict(),
-            "anchor": self.anchor.state_dict(), "optimizer": self.optimizer.state_dict(),
+            "optimizer": self.optimizer.state_dict(),
         }
 
     def load_state_dict(self, state: dict) -> None:
-        if not isinstance(state, dict) or set(state) != {"version", "online", "anchor", "optimizer"}:
+        if not isinstance(state, dict) or set(state) != {"version", "online", "optimizer"}:
             raise ValueError("invalid learner state fields")
         if type(state["version"]) is not int or state["version"] < 0:
             raise ValueError("invalid learner version")
-        for name, model in (("online", self.online), ("anchor", self.anchor)):
-            model.load_state_dict(validate_model_state(state[name], model.state_dict(), name))
+        self.online.load_state_dict(validate_model_state(state["online"], self.online.state_dict(), "online"))
         self.optimizer.load_state_dict(state["optimizer"])
         for group in self.optimizer.param_groups:
             group["lr"] = self.config.learning_rate
@@ -890,7 +799,6 @@ class Trainer:
         self.episodes, self.decisions, self.trained_decisions, self.dropped_batches = 0, 0, 0, 0
         self._group_progress: dict[str, int] = {}
         self.validation, self.last_update = {}, {}
-        self.curriculum_history: list[dict] = []
         self._start = time.monotonic()
         self._base_version, self._base_decisions = learner.version, 0
         self._base_trained_decisions = 0
@@ -950,9 +858,6 @@ class Trainer:
                     raise ValueError("initial model game config mismatch")
                 overrides = {**overrides, "game": game.to_dict()}
                 spec = ModelSpec.from_dict(initial_spec)
-            if overrides.get("auto_curriculum"):
-                plan = {"curriculum_share": MASTERY_LADDER[1][0], "curriculum_max_distance": 1}
-                overrides = {**overrides, "plan": {**plan, **overrides.get("plan", {})}}
             config = TrainConfig().with_overrides(overrides)
         torch.set_num_threads(config.torch_threads)
         torch.manual_seed(config.seed)
@@ -967,7 +872,6 @@ class Trainer:
                 trainer.episodes, trainer.decisions = state["episodes"], state["decisions"]
                 trainer.trained_decisions = state["trained_decisions"]
                 trainer.dropped_batches, trainer.validation = state["dropped_batches"], state["validation"]
-                trainer.curriculum_history = state["curriculum_history"]
         trainer.learner.synchronize()
         trainer._sync_progress()
         if state is None and group.rank == 0:
@@ -990,14 +894,12 @@ class Trainer:
             "spec": self.learner.online.spec.to_dict(),
             "config": asdict(self.config), "learner": self.learner.state_dict(), "rng": self.rng.getstate(),
             **{name: progress[name] for name in ("episodes", "decisions", "trained_decisions", "dropped_batches")},
-            "validation": self.validation, "curriculum_history": self.curriculum_history,
+            "validation": self.validation,
         }, self.root / "latest-state.pt")
 
     def evaluate(self, *, stop: Callable[[], bool] = lambda: False) -> dict:
         cfg = self.config
         candidate = TransformerPolicy(self.learner.online, cfg.game, precision=cfg.precision)
-        if cfg.auto_curriculum and cfg.plan.curriculum_max_distance < cfg.game.cards_in_hand:
-            return self._evaluate_curriculum(candidate, stop)
         best_path = self.root / "best-model.pt"
         best = CheckpointPolicy(best_path, device=self.learner.device, precision=cfg.precision)
         counts = tuple(p for p in cfg.plan.player_counts if p > 1) or cfg.plan.player_counts
@@ -1008,54 +910,15 @@ class Trainer:
             )
             for players in counts
         ]
-        margin = cfg.promote_margin
         mean_score = sum(row.score * row.comparisons for row in rows) / sum(row.comparisons for row in rows)
         mean_net = math.fsum(row.net_points * row.seats_per_policy for row in rows) / sum(
             row.seats_per_policy for row in rows
         )
-        promote = (
-            mean_score >= 0.5 + margin
-            or (mean_score > 0.5 and mean_net >= 0.0 and min(row.score for row in rows) >= 0.5 - margin)
-        )
+        promote = mean_score > 0.5 and mean_net >= 0.0
         self.validation = {"best": [asdict(row) for row in rows], "promoted": promote, "version": self.learner.version}
         if promote:
-            self.learner.refresh_anchor()
             self._save()
             self.export_model(best_path)
-        return self.validation
-
-    def _evaluate_curriculum(self, candidate: TransformerPolicy, stop: Callable[[], bool]) -> dict:
-        cfg, plan = self.config, self.config.plan
-        distance = plan.curriculum_max_distance
-        threshold = MASTERY_LADDER[distance][1]
-        seed = VALIDATION_SEED + distance * 100_000
-        deals = [Deal(seed + i, (0,), distance) for i in range(48)]
-        results = list(run_matches(deals, (candidate,), cfg.game, tables=cfg.tables, stop=stop))
-        if len(results) != len(deals):
-            raise InterruptedError("mastery evaluation stopped before completing the frontier deals")
-        wins = sum(result.winner == 0 for result in results)
-        rate = wins / len(deals)
-        mastered = rate >= threshold
-        next_plan = plan
-        if mastered:
-            next_distance = min((step for step in MASTERY_LADDER if distance < step < cfg.game.cards_in_hand),
-                                default=cfg.game.cards_in_hand)
-            share = MASTERY_LADDER[next_distance][0] if next_distance < cfg.game.cards_in_hand else 0.45
-            next_plan = replace(plan, curriculum_max_distance=next_distance, curriculum_share=share)
-        check = {
-            "distance": distance, "wins": wins, "deals": len(deals), "seed": seed,
-            "win_rate": rate, "threshold": threshold,
-            "mean_qualifying_sequences": sum(
-                result.outcome.penalties[0].qualifying_sequences for result in results
-            ) / len(results),
-            "next_distance": next_plan.curriculum_max_distance, "next_share": next_plan.curriculum_share,
-            "version": self.learner.version,
-        }
-        self.validation = {"curriculum": check, "promoted": mastered, "version": self.learner.version}
-        if mastered:
-            self.config = replace(cfg, plan=next_plan)
-            self.curriculum_history.append(check)
-            self.export_model(self.root / "best-model.pt")
         return self.validation
 
     def _ingest(self) -> None:
@@ -1112,11 +975,11 @@ class Trainer:
             "trained_decisions_per_sec": (progress["trained_decisions"] - self._base_trained_decisions) / elapsed,
             "updates_per_sec": (version - self._base_version) / elapsed, "elapsed_seconds": elapsed,
             "validation": self.validation, "world_size": self.group.size,
-            "curriculum_history": self.curriculum_history, "plan": self.config.plan.to_dict(),
+            "plan": self.config.plan.to_dict(),
             "actors": self.config.actors, "tables": self.config.tables, "torch_threads": self.config.torch_threads,
             "actor_threads": self.config.actor_threads, "cpu_count": os.cpu_count(), "sync_every": self.config.sync_every,
             "device": self.config.device, "precision": self.config.precision,
-            "mean_rho": None, "kl_anchor": None, **self.last_update,
+            "mean_rho": None, **self.last_update,
         }
 
     def _status(self, status: str) -> None:
@@ -1221,31 +1084,15 @@ class Trainer:
                     self.buffer.prune(version)
                     if post_local:
                         self.group.average_parameters(self.learner.online)
-                        if version // cfg.anchor_every > before // cfg.anchor_every:
-                            self.learner.refresh_anchor()
                 self._sync_progress()
                 if step == _Step.UPDATE:
                     publish = version // cfg.publish_every > before // cfg.publish_every
-                    previous_plan = self.config.plan
-                    if cfg.eval_every and version // cfg.eval_every > before // cfg.eval_every:
-                        if self.group.size > 1:
-                            dist.barrier()
-                        promoted = False
-                        if primary and not stopping():
-                            try:
-                                validation = self.evaluate(stop=stopping)
-                                promoted = "best" in validation and validation["promoted"]
-                            except Exception as exc:
-                                if not isinstance(exc, InterruptedError) or not stopping():
-                                    eval_error = exc
-                        if self.group.size > 1:
-                            shared = self.group.share((self.config.plan.to_dict(), promoted) if primary else None)
-                            if not primary:
-                                plan, promoted = shared
-                                self.config = replace(self.config, plan=CollectPlan.from_dict(plan))
-                                if promoted:
-                                    self.learner.refresh_anchor()
-                    publish |= self.config.plan != previous_plan
+                    if primary and cfg.eval_every and version // cfg.eval_every > before // cfg.eval_every and not stopping():
+                        try:
+                            self.evaluate(stop=stopping)
+                        except Exception as exc:
+                            if not isinstance(exc, InterruptedError) or not stopping():
+                                eval_error = exc
                     if publish:
                         self.export_model(self.model_path)
                     if primary:

@@ -161,38 +161,22 @@ The evaluator does not mutate its inputs.
 
 ## Model and training contract
 
-`GameTransformer` in [`src/model/`](src/model/) is the repository's only neural model. The latest promoted save is `locked-gt.pt`. Earlier saves are checkpoints of the same model at different points in training. The default model has 2,175,224 parameters. It uses checkpoint format 6 and token schema 8. Self-play samples the masked 0-ply policy and trains with V-trace. New runs use rollout format 6 and trainer state version 19.
+`GameTransformer` in [`src/model/`](src/model/) is the repository's only neural model. The default model has 2,175,224 parameters and uses checkpoint format 6 and token schema 8. The same masked 0-ply policy plays every seat of an ordinary shuffled deal. The learner trains with V-trace from terminal game utility. There are no switches for curriculum deals, champion opponents, or a reference-policy loss. New runs use rollout format 7 and trainer state version 20.
 
-`python -m src.cli.arena --league` compares checkpoints on the same cold deals with mirrored seats. It reports Bradley-Terry Elo and zero-sum net deadwood points per seat at two, three, and four players by default. No reference bots play in the league. After the optional solo curriculum, the trainer weighs cold results by cross-policy comparisons and refreshes the learner's KL anchor when it promotes `best-model.pt`.
+`python -m src.cli.arena --league` compares checkpoints on the same cold deals with mirrored seats. It reports Bradley-Terry Elo and zero-sum net deadwood points per seat at two, three, and four players by default. No reference bots play in the league. The trainer promotes a checkpoint when it scores above 50% across seat comparisons and earns nonnegative mean net deadwood per seat. Collection does not use `best-model.pt`.
 
-The selection league on seed `4_000_000` selected **Phase 9 Stage 4** as `locked-gt.pt` before the cold holdouts.
-The cold league on seed `4_400_000` ran 18,432 mirrored matches at two, three, and four seats.
-The untrained checkpoint anchors Elo at 1,000. Positive net deadwood means the checkpoint gained points.
+### Cold validation
 
-| Checkpoint | Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Locked checkpoint (Phase 9 Stage 4) | 1633.9 | +22.33 | 33.28% | 30.80 | 41.43 |
-| Phase 8 Stage 4 | 1630.3 | +22.02 | 31.64% | 30.78 | 42.10 |
-| Phase 7 lock | 1609.5 | +18.79 | 28.89% | 31.36 | 43.65 |
-| Learning gate lock | 1553.8 | +9.85 | 20.38% | 32.71 | 48.68 |
-| Two-learner zero-sum | 1550.3 | +9.15 | 19.10% | 32.04 | 48.46 |
-| Single-VM 0-ply gate | 1522.7 | +5.01 | 16.74% | 32.91 | 49.79 |
-| AdamW resume | 1439.4 | -8.98 | 11.43% | 34.92 | 54.29 |
-| Potential and subsampling | 1333.3 | -25.80 | 6.47% | 40.73 | 60.38 |
-| Untrained (rev 0) | 1000.0 | -52.36 | 0.22% | 35.13 | 98.97 |
+The second pure self-play stage won selection on seed `5_000_000` in 1,536 mirrored matches. Its revision 9,430 checkpoint was locked before the holdouts. The starting checkpoint led it on seed `5_400_000`, which ran 17,280 mirrored matches at two, three, and four seats.
 
-The 0-ply solo holdout used the same 1,000 cold 21-card deals for every checkpoint, starting at seed `4_800_000`.
+| Checkpoint | Holdout Elo | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: |
+| Starting checkpoint | 1605.7 | 32.46% | 29.82 | 42.02 |
+| Selected checkpoint | 1593.4 | 28.67% | 30.19 | 43.27 |
 
-| Checkpoint | Declarations | Win rate | Mean utility |
-| --- | ---: | ---: | ---: |
-| Locked checkpoint (Phase 9 Stage 4) | 667/1,000 | 66.70% | +0.5255 |
-| Phase 8 Stage 4 | 658/1,000 | 65.80% | +0.5127 |
-| Phase 7 lock | 623/1,000 | 62.30% | +0.4594 |
-| Learning gate lock | 565/1,000 | 56.50% | +0.3747 |
-| Two-learner zero-sum | 561/1,000 | 56.10% | +0.3687 |
-| Single-VM 0-ply gate | 501/1,000 | 50.10% | +0.2785 |
+On the same 1,000 cold 21-card solo deals starting at seed `5_800_000`, the selected checkpoint completed 690 hands and the starting checkpoint completed 684. The paired 95% confidence interval for the difference includes zero.
 
-See the [training guide](TRAINING.md) for commands, defaults, and the token layout.
+See the [training guide](TRAINING.md) for commands, defaults, and the [full cold validation results](TRAINING.md#pure-self-play-on-fresh-deals).
 
 ## Verification
 

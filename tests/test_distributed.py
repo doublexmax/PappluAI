@@ -1,5 +1,4 @@
 import copy
-from dataclasses import replace
 import json
 import math
 import os
@@ -30,7 +29,7 @@ def _seat(rank):
         torch.full((2, SCHEMA.suffix_tokens, SCHEMA.fields), 20 + rank, dtype=torch.uint8),
         torch.tensor([HEADER_TOKENS + 1, HEADER_TOKENS + 2], dtype=torch.int16), torch.full((2,), 12),
         torch.full((2,), 2 + rank, dtype=torch.uint8), torch.full((2,), -math.log(2)),
-        torch.tensor(1.0 if rank == 0 else -0.5), torch.zeros(2), torch.zeros(2),
+        torch.tensor(1.0 if rank == 0 else -0.5), torch.zeros(2),
     )
 
 
@@ -40,14 +39,13 @@ def _train_rank(base):
     seed = root / "initial.pt"
     trainer = Trainer.open(root, {
         "actors": 0, "torch_threads": 1, "batch_size": 1, "min_buffer_decisions": 2,
-        "publish_every": 1, "anchor_every": 2, "eval_every": 1, "eval_deals": 1, "precision": "fp32",
+        "publish_every": 1, "eval_every": 1, "eval_deals": 1, "precision": "fp32",
     }, initial=seed)
     step, buckets = trainer.group.step(_Step.UPDATE, {(1, 0): 1 - rank, (1, 14): 5, (2, 0): 0})
     assert (step, buckets) == (_Step.UPDATE, {(1, 0): 1, (1, 14): 10}), (step, buckets)
     original = load_checkpoint(trainer.model_path, SCHEMA).network
-    for model in (trainer.learner.online, trainer.learner.anchor):
-        for actual, expected in zip(model.parameters(), original.parameters()):
-            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    for actual, expected in zip(trainer.learner.online.parameters(), original.parameters()):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     reference = Learner(copy.deepcopy(original), trainer.config)
     combined = TrajectoryBatch.pack((_seat(0), _seat(1)))
@@ -57,7 +55,7 @@ def _train_rank(base):
     Trajectories(
         0, 1, trainer.run_id, torch.ones(1, dtype=torch.uint8), seat.utility[None],
         seat.prefix, torch.tensor([len(seat.prefix)]), seat.suffix, torch.tensor([2]), seat.cut,
-        seat.legal, seat.action, seat.behavior_logp, seat.potential, seat.behavior_value,
+        seat.legal, seat.action, seat.behavior_logp, seat.behavior_value,
     ).save(trainer.inbox / "batch-test.pt")
     assert trainer.run(stop=lambda: rank == 1 and trainer.learner.version == 2, max_updates=3, max_seconds=20) == "stopped"
     assert not dist.is_initialized()
@@ -70,17 +68,17 @@ def _train_post_local_rank(base):
     root = base / f"host-{rank}"
     trainer = Trainer.open(root, {
         "actors": 0, "torch_threads": 1, "batch_size": 1, "min_buffer_decisions": 2,
-        "sync_every": 4, "publish_every": 3, "anchor_every": 3, "eval_every": 0, "precision": "fp32",
+        "sync_every": 4, "publish_every": 3, "eval_every": 0, "precision": "fp32",
         "plan": {"player_counts": (1, 2)},
     }, initial=root / "initial.pt")
     seat = _seat(rank)
     Trajectories(
         0, 1, trainer.run_id, torch.ones(1, dtype=torch.uint8), seat.utility[None],
         seat.prefix, torch.tensor([len(seat.prefix)]), seat.suffix, torch.tensor([2]), seat.cut,
-        seat.legal, seat.action, seat.behavior_logp, seat.potential, seat.behavior_value,
+        seat.legal, seat.action, seat.behavior_logp, seat.behavior_value,
     ).save(trainer.inbox / "batch-test.pt")
     references = [
-        Learner(copy.deepcopy(trainer.learner.online), replace(trainer.config, anchor_every=100))
+        Learner(copy.deepcopy(trainer.learner.online), trainer.config)
         for _ in range(2)
     ]
     batches = [TrajectoryBatch.pack((_seat(peer),)) for peer in range(2)]
@@ -92,14 +90,11 @@ def _train_post_local_rank(base):
         average = {key: (first[key] + second[key]) / 2 for key in first}
         for model in references:
             model.online.load_state_dict(average)
-            model.refresh_anchor()
     assert trainer.run(max_updates=6, max_seconds=20) == "max_updates"
     assert not dist.is_initialized()
-    online, anchor = trainer.learner.online.state_dict(), trainer.learner.anchor.state_dict()
+    online = trainer.learner.online.state_dict()
     for key, expected in average.items():
         torch.testing.assert_close(online[key], expected, rtol=0, atol=0)
-        torch.testing.assert_close(anchor[key], expected, rtol=0, atol=0)
-    torch.save(anchor, root / "anchor.pt")
 
 
 @unittest.skipUnless(dist is not None and dist.is_available() and dist.is_gloo_available(), "Gloo not installed")
@@ -132,7 +127,7 @@ class TestDistributedLearner(unittest.TestCase):
             metrics = [json.loads(row) for row in (primary / "metrics.jsonl").read_text().splitlines()]
             self.assertEqual([(row["version"], row["trained_decisions"]) for row in metrics], [(1, 4), (2, 8)])
 
-    def test_post_local_adamw_averages_online_and_anchor_at_full_and_partial_epochs(self):
+    def test_post_local_adamw_averages_weights_at_full_and_partial_epochs(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             primary, peer = base / "host-0", base / "host-1"
@@ -150,23 +145,19 @@ class TestDistributedLearner(unittest.TestCase):
             second = load_checkpoint(peer / "rank-1" / "latest-model.pt", SCHEMA)
             self.assertEqual((first.version, second.version), (6, 6))
             self.assertFalse(torch.equal(first.network.policy.weight, seed.policy.weight))
-            first_anchor = torch.load(primary / "anchor.pt", weights_only=True)
-            second_anchor = torch.load(peer / "anchor.pt", weights_only=True)
             for name, value in first.network.state_dict().items():
-                for other in (second.network.state_dict()[name], first_anchor[name], second_anchor[name]):
-                    self.assertTrue(torch.equal(value.view(torch.int32), other.view(torch.int32)), name)
+                self.assertTrue(torch.equal(value.view(torch.int32), second.network.state_dict()[name].view(torch.int32)), name)
             metrics = [json.loads(row) for row in (primary / "metrics.jsonl").read_text().splitlines()]
             self.assertEqual([(row["version"], row["trained_decisions"]) for row in metrics], [(4, 16), (6, 24)])
             before = torch.load(primary / "latest-state.pt", weights_only=True)
             self.assertEqual(before["config"]["plan"]["player_counts"], (1, 2))
             resumed = Trainer.open(primary, {
-                "learning_rate": 2e-4, "eta": 0.02, "sync_every": 1,
-                "plan": {"player_counts": (1, 2, 3, 4), "curriculum_share": 0.25, "curriculum_max_distance": 12},
+                "learning_rate": 2e-4, "sync_every": 1,
+                "plan": {"player_counts": (1, 2, 3, 4), "uniform_mix": 0.25, "batch_decisions": 12},
             })
             self.assertEqual(resumed.learner.optimizer.param_groups[0]["lr"], 2e-4)
-            self.assertEqual((resumed.config.eta, resumed.config.sync_every), (0.02, 1))
-            self.assertEqual((resumed.config.plan.curriculum_share, resumed.config.plan.curriculum_max_distance),
-                             (0.25, 12))
+            self.assertEqual(resumed.config.sync_every, 1)
+            self.assertEqual((resumed.config.plan.uniform_mix, resumed.config.plan.batch_decisions), (0.25, 12))
             self.assertEqual(resumed.config.plan.player_counts, (1, 2, 3, 4))
             self.assertEqual(resumed.run_id, before["run_id"])
             self.assertEqual(resumed.learner.version, 6)

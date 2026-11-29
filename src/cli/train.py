@@ -13,15 +13,13 @@ from src.cli._runtime import load_runtime
 
 _SHAPE = ("width", "layers", "heads", "ffn")
 _GAME = ("num_decks", "cards_in_hand", "required_sequences", "max_turns", "recycle_discard")
-_PLAN = ("player_counts", "curriculum_share", "curriculum_max_distance", "champion_share", "uniform_mix", "batch_decisions")
+_PLAN = ("player_counts", "uniform_mix", "batch_decisions")
 _HOST = ("tables", "torch_threads", "precision", "device")
 _INTS = (
     "actors", "actor_threads", "batch_size", "unroll_steps", "min_buffer_decisions", "buffer_decisions",
-    "max_policy_lag", "anchor_every", "sync_every", "publish_every", "checkpoint_every", "eval_every",
-    "eval_deals", "seed", "warmup_steps",
+    "max_policy_lag", "sync_every", "publish_every", "checkpoint_every", "eval_every", "eval_deals", "seed",
 )
-_FLOATS = ("learning_rate", "weight_decay", "grad_clip", "value_weight", "eta",
-           "entropy_weight", "rho_bar", "c_bar", "promote_margin")
+_FLOATS = ("learning_rate", "weight_decay", "grad_clip", "value_weight", "entropy_weight", "rho_bar", "c_bar")
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -34,17 +32,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--initial-model", type=Path, help="seed a fresh learner from compatible weights")
     parser.add_argument("--players", dest="player_counts", type=int, nargs="+")
     parser.add_argument("--recycle-discard", action=argparse.BooleanOptionalAction, default=None)
-    parser.add_argument("--auto-curriculum", action=argparse.BooleanOptionalAction, default=None,
-                        help="advance the collection plan on 0-ply frontier mastery")
     parser.add_argument("--device")
     parser.add_argument("--precision", choices=("fp32", "bf16"))
     parser.add_argument("--max-seconds", type=float)
     for name in (
         *_SHAPE, *_INTS, *_GAME[:-1], "tables", "torch_threads",
-        "curriculum_max_distance", "batch_decisions", "max_updates", "max_batches",
+        "batch_decisions", "max_updates", "max_batches",
     ):
         parser.add_argument("--" + name.replace("_", "-"), type=int)
-    for name in (*_FLOATS, "curriculum_share", "champion_share", "uniform_mix"):
+    for name in (*_FLOATS, "uniform_mix"):
         parser.add_argument("--" + name.replace("_", "-"), type=float)
     return parser
 
@@ -57,8 +53,7 @@ def main(argv=None) -> int:
     parser = build_arg_parser()
     try:
         args = parser.parse_args(argv)
-        learner = _selected(args, (*_SHAPE, *_GAME, *_PLAN, *_INTS, *_FLOATS,
-                                   "auto_curriculum", "initial_model", "max_updates"))
+        learner = _selected(args, (*_SHAPE, *_GAME, *_PLAN, *_INTS, *_FLOATS, "initial_model", "max_updates"))
         if args.collect is not None:
             if args.model is None or args.worker is None or args.worker < 0:
                 parser.error("--collect requires --model and a nonnegative --worker")
@@ -101,7 +96,7 @@ def main(argv=None) -> int:
             game, plan = _selected(args, _GAME), _selected(args, _PLAN)
             if "player_counts" in plan:
                 plan["player_counts"] = tuple(plan["player_counts"])
-            overrides = {**host, **_selected(args, (*_INTS, *_FLOATS, "auto_curriculum"))}
+            overrides = {**host, **_selected(args, (*_INTS, *_FLOATS))}
             if game:
                 overrides["game"] = game
             if plan:

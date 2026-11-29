@@ -46,7 +46,7 @@ class TestLearner(unittest.TestCase):
             torch.ones(1, SCHEMA.suffix_tokens, SCHEMA.fields, dtype=torch.uint8),
             torch.tensor([1]), torch.tensor([12]), torch.tensor([2]),
             torch.zeros(1), torch.tensor(1.0),
-            torch.zeros(1), torch.zeros(1),
+            torch.zeros(1),
         )
         stats = learner.update(TrajectoryBatch.pack((row,)))
         self.assertAlmostEqual(stats.policy_loss, 0.5 * math.log(2), places=6)
@@ -67,7 +67,7 @@ class TestLearner(unittest.TestCase):
             torch.ones(2, SCHEMA.suffix_tokens, SCHEMA.fields, dtype=torch.uint8),
             torch.tensor([1, 2]), torch.tensor([12, 48]), torch.tensor([2, 5]),
             torch.full((2,), -math.log(2)), torch.tensor(1.0),
-            torch.zeros(2), torch.zeros(2),
+            torch.zeros(2),
         )
         stats = learner.update(TrajectoryBatch.pack((row,)))
         credit = 0.995
@@ -89,7 +89,7 @@ class TestLearner(unittest.TestCase):
             torch.ones(1, SCHEMA.suffix_tokens, SCHEMA.fields, dtype=torch.uint8),
             torch.tensor([1]), torch.tensor([12]), torch.tensor([2]),
             torch.full((1,), -math.log(2)), torch.tensor(0.5),
-            torch.zeros(1), torch.tensor([-0.5]),
+            torch.tensor([-0.5]),
         )
         stats = learner.update(TrajectoryBatch.pack((row,)))
         self.assertAlmostEqual(stats.policy_loss, -0.25 * math.log(2), places=6)
@@ -107,23 +107,23 @@ class TestLearner(unittest.TestCase):
             [0.995**3, 0.995**2, 0.995, 1.0], [-0.995, -1.0, 0.0, 0.0],
         ]))
 
-    def test_shaped_rewards_telescope_with_ragged_terminal_steps(self):
+    def test_terminal_rewards_for_ragged_trajectories(self):
         seats = tuple(
             _SeatTrajectory(
                 torch.ones(n, SCHEMA.fields, dtype=torch.uint8),
                 torch.ones(n, SCHEMA.suffix_tokens, SCHEMA.fields, dtype=torch.uint8),
                 torch.arange(1, n + 1), torch.full((n,), 12), torch.full((n,), 2),
-                torch.full((n,), -math.log(2)), torch.tensor(utility), torch.tensor(phi), torch.zeros(n),
+                torch.full((n,), -math.log(2)), torch.tensor(utility), torch.zeros(n),
             )
-            for n, utility, phi in ((1, 1.0, [0.75]), (4, -0.4, [0.1, 0.3, 0.2, 0.7]))
+            for n, utility in ((1, 1.0), (4, -0.4))
         )
         batch = TrajectoryBatch.pack(seats)
         torch.testing.assert_close(batch.reward, torch.tensor([
-            [0.25, 0, 0, 0], [0.1985, -0.101, 0.4965, -1.1],
+            [1.0, 0, 0, 0], [0, 0, 0, -0.4],
         ]))
         torch.testing.assert_close(
             (batch.reward * 0.995 ** torch.arange(4)).sum(1),
-            torch.tensor([0.25, -0.4 * 0.995**3 - 0.1]),
+            torch.tensor([1.0, -0.4 * 0.995**3]),
         )
 
     def test_subsample_keeps_terminal_and_weights_the_other_decisions(self):
@@ -132,7 +132,7 @@ class TestLearner(unittest.TestCase):
                 torch.ones(n, SCHEMA.fields, dtype=torch.uint8),
                 torch.ones(n, SCHEMA.suffix_tokens, SCHEMA.fields, dtype=torch.uint8),
                 torch.arange(1, n + 1), torch.full((n,), 12), torch.full((n,), 2),
-                torch.zeros(n), torch.tensor(1.0), torch.zeros(n), torch.zeros(n),
+                torch.zeros(n), torch.tensor(1.0), torch.zeros(n),
             )
 
         batch = TrajectoryBatch.pack((seat(2), seat(4)))
@@ -157,48 +157,43 @@ class TestLearner(unittest.TestCase):
                 torch.ones(n, SCHEMA.fields, dtype=torch.uint8),
                 torch.ones(n, SCHEMA.suffix_tokens, SCHEMA.fields, dtype=torch.uint8),
                 torch.arange(1, n + 1), torch.full((n,), legal), torch.full((n,), 2),
-                torch.full((n,), -math.log(2)), torch.tensor(utility), torch.zeros(n), torch.zeros(n),
+                torch.full((n,), -math.log(2)), torch.tensor(utility), torch.zeros(n),
             )
             for n, legal, utility in ((1, 4, 1.0), (8, 12, -1.0))
         )
 
         def update(rows):
             learner = Learner(copy.deepcopy(model), config)
-            with torch.no_grad():
-                learner.anchor.policy.bias[2] += 1
             stats = learner.update(TrajectoryBatch.pack(rows))
             return stats, learner.online.policy.bias.grad, learner.online.value.bias.grad
 
         mixed, mixed_policy_grad, mixed_value_grad = update(seats)
         short, short_policy_grad, short_value_grad = update(seats[:1])
         long, long_policy_grad, long_value_grad = update(seats[1:])
-        for name in ("policy_loss", "value_loss", "kl_anchor", "entropy"):
+        for name in ("policy_loss", "value_loss", "entropy"):
             with self.subTest(component=name):
                 self.assertAlmostEqual(getattr(mixed, name), (getattr(short, name) + getattr(long, name)) / 2, places=6)
         torch.testing.assert_close(mixed_policy_grad, (short_policy_grad + long_policy_grad) / 2)
         torch.testing.assert_close(mixed_value_grad, (short_value_grad + long_value_grad) / 2)
 
-    def test_bf16_updates_fp32_weights_and_refreshes_the_frozen_anchor(self):
+    def test_bf16_updates_fp32_weights_at_the_configured_rate(self):
         model = GameTransformer(ModelSpec(16, 1, 2, 32), SCHEMA)
-        learner = Learner(model, TrainConfig(anchor_every=2, learning_rate=0.01))
+        learner = Learner(model, TrainConfig(learning_rate=0.01))
         first, second = (
             _SeatTrajectory(
                 torch.ones(n, SCHEMA.fields, dtype=torch.uint8),
                 torch.ones(n, SCHEMA.suffix_tokens, SCHEMA.fields, dtype=torch.uint8),
                 torch.arange(1, n + 1), torch.full((n,), 12), torch.full((n,), 2),
-                torch.full((n,), -math.log(2)), torch.tensor(1.0), torch.zeros(n), torch.zeros(n),
+                torch.full((n,), -math.log(2)), torch.tensor(1.0), torch.zeros(n),
             )
             for n in (1, 2)
         )
         batch = TrajectoryBatch.pack((first, first, second))
-        initial = learner.anchor.policy.weight.clone()
+        initial = model.policy.weight.detach().clone()
+        initial_bias = model.policy.bias.detach().clone()
         stats = learner.update(batch)
-        self.assertAlmostEqual(stats.kl_anchor, 0.0)
         self.assertTrue(math.isfinite(stats.loss))
-        self.assertFalse(torch.equal(learner.online.policy.weight, initial))
-        torch.testing.assert_close(learner.anchor.policy.weight, initial)
-        self.assertGreater(learner.update(batch).kl_anchor, 0)
-        self.assertEqual(learner.version, 2)
-        torch.testing.assert_close(learner.online.policy.weight, learner.anchor.policy.weight)
-        self.assertAlmostEqual(learner.update(batch).kl_anchor, 0)
-        self.assertTrue(all(p.dtype == torch.float32 and not p.requires_grad for p in learner.anchor.parameters()))
+        self.assertFalse(torch.equal(model.policy.weight, initial))
+        self.assertAlmostEqual(float((model.policy.bias.detach() - initial_bias)[2]), 0.01, places=5)
+        self.assertEqual(learner.version, 1)
+        self.assertTrue(all(p.dtype == torch.float32 for p in model.parameters()))
