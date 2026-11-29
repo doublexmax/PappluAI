@@ -309,7 +309,77 @@ The untrained checkpoint anchors Elo at 1,000. Positive net deadwood means the c
 The 0-ply solo holdout used the same 500 cold deals for every checkpoint, starting at seed `1_800_000`.
 Locked checkpoint declared on 287 of 500 deals; Top training stage declared on 287 of 500 deals; Cluster 0-ply zero-sum declared on 277 of 500 deals; Single-VM 0-ply gate declared on 263 of 500 deals.
 
-### Six-VM training and cold holdouts
+### Phase 8 training and unseen deals
+
+Phase 8 resumed the Phase 7 lock at revision 4,506 with its AdamW state. Six `Standard_D16als_v6` VMs provided 96 AMD EPYC Genoa vCPUs with AVX-512 BF16. Two learners ran four Gloo ranks. Four actor VMs ran 64 collectors.
+Each stage trained for 30 minutes at 0-ply with BF16. Each learner rank used batches of 32 trajectories with at most 24 decisions each. Curriculum deals were capped at distance six.
+
+| Stage | Revisions | Seats | Learning rate | Eta | Curriculum | Champion mix | Updates/s | Collected decisions/s | Trained decisions/s | Learner CPU | Actor CPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4,506 to 5,046 | 1, 2, 3, 4 | `1.5e-05` | 0.012 | 8% | 35% | 0.297 | 7,392.7 | 897.7 | 81.1% | 98.3% |
+| 2 | 5,046 to 5,586 | 1, 2, 3, 4 | `1.2e-05` | 0.012 | 4% | 40% | 0.299 | 7,223.5 | 906.0 | 78.9% | 98.3% |
+| 3 | 5,586 to 6,120 | 2, 3, 4 | `8e-06` | 0.015 | 2% | 45% | 0.295 | 6,867.6 | 901.3 | 88.2% | 98.3% |
+| 4 | 6,120 to 6,654 | 2, 3, 4 | `4e-06` | 0.015 | 0% | 50% | 0.295 | 6,812.5 | 896.6 | 83.4% | 98.3% |
+
+Rates are one observation per stage. Collected decisions include work the learner did not train on. CPU means average the per-host busy samples taken every 30 seconds.
+
+Each check-in used 384 mirrored matches against the current champion. A checkpoint replaced the champion only if its Elo exceeded 1,000 and its net deadwood per seat was nonnegative. A promotion also copied the learner weights into the KL anchor before the next stage.
+
+| Stage | Check-in seed | Candidate Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood | Champion after check-in |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 2,900,000 | 1031.7 | +4.52 | 24.69% | 29.68 | 41.92 | Phase 8 Stage 1 |
+| 2 | 2,920,000 | 1015.6 | +1.19 | 23.77% | 27.73 | 43.20 | Phase 8 Stage 2 |
+| 3 | 2,940,000 | 1007.2 | +0.13 | 24.54% | 29.17 | 46.07 | Phase 8 Stage 3 |
+
+Stage 4 went straight to selection.
+
+#### Selection on seed 3,000,000
+
+Selection selected **Phase 8 Stage 4** at revision 6,654 after 5,760 mirrored matches. The Phase 7 lock anchors selection Elo at 1,000. Overall Elo ranks first, and net deadwood per seat breaks ties.
+The run saved the chosen weights as `locked-gt.pt` and the matching optimizer state as `locked-gt-state.pt` before opening either holdout.
+
+| Checkpoint | Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Locked checkpoint (Phase 8 Stage 4) | 1027.9 | +2.04 | 26.00% | 27.18 | 45.94 |
+| Phase 8 Stage 2 | 1017.0 | +0.79 | 25.62% | 27.37 | 44.95 |
+| Phase 8 Stage 3 | 1016.1 | +0.83 | 25.49% | 28.04 | 45.25 |
+| Phase 8 Stage 1 | 1012.0 | -1.02 | 23.97% | 28.89 | 44.68 |
+| Phase 7 lock | 1000.0 | -2.64 | 22.89% | 28.05 | 45.74 |
+
+The table compares gameplay across all four stages and the starting checkpoint. Mean winning turn counts only the declaring seat's turns. Losing deadwood averages penalty points for seats that did not declare, including seats in games with no declaration.
+
+#### Cold holdouts on seeds 3,400,000 and 3,800,000
+
+The cold league on seed `3_400_000` ran 17,920 mirrored matches at two, three, and four seats.
+The untrained checkpoint anchors Elo at 1,000. Positive net deadwood means the checkpoint gained points.
+
+| Checkpoint | Elo | 2p Elo | 3p Elo | 4p Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Locked checkpoint (Phase 8 Stage 4) | 1616.0 | 1537.1 | 1626.9 | 1618.5 | +24.36 | 32.13% | 30.80 | 41.94 |
+| Phase 7 lock | 1604.1 | 1531.1 | 1623.6 | 1601.7 | +22.20 | 30.24% | 31.67 | 43.05 |
+| Learning gate lock | 1559.4 | 1488.8 | 1569.3 | 1561.6 | +13.08 | 20.54% | 32.86 | 47.95 |
+| Two-learner zero-sum | 1542.0 | 1498.4 | 1548.9 | 1543.5 | +11.51 | 18.84% | 32.46 | 48.68 |
+| Single-VM 0-ply gate | 1525.7 | 1458.2 | 1537.5 | 1526.7 | +8.26 | 17.41% | 32.56 | 50.45 |
+| AdamW resume | 1439.1 | 1382.3 | 1461.4 | 1433.9 | -4.35 | 12.29% | 35.22 | 54.30 |
+| Potential and subsampling | 1338.6 | 1272.5 | 1354.7 | 1337.3 | -22.83 | 6.57% | 40.80 | 59.63 |
+| Untrained (rev 0) | 1000.0 | 1000.0 | 1000.0 | 1000.0 | -52.22 | 0.17% | 40.77 | 99.19 |
+
+The 0-ply solo holdout reused the same 1,000 cold 21-card deals across checkpoints, starting at seed `3_800_000`.
+Each deal allows up to 60 turns. A win is a valid declaration.
+
+| Checkpoint | Declarations | Win rate | Mean utility |
+| --- | ---: | ---: | ---: |
+| Locked checkpoint (Phase 8 Stage 4) | 666/1,000 | 66.60% | +0.5238 |
+| Phase 7 lock | 618/1,000 | 61.80% | +0.4552 |
+| Learning gate lock | 577/1,000 | 57.70% | +0.3905 |
+| Two-learner zero-sum | 561/1,000 | 56.10% | +0.3698 |
+| Single-VM 0-ply gate | 501/1,000 | 50.10% | +0.2773 |
+
+On the same deals, the locked checkpoint changed the solo declaration rate by +4.80 percentage points against the Phase 7 lock. The paired 95% interval was +2.20 to +7.40 points.
+
+The three check-ins, selection league, cold league, and solo holdout use disjoint deal seeds. The audit found no overlap with seeds in earlier evaluation receipts.
+
+### Phase 7 six-VM training and cold holdouts
 
 Six `Standard_D16als_v6` VMs provided 96 AMD EPYC Genoa vCPUs with AVX-512 BF16. Two learner VMs ran four Gloo ranks. Four actor VMs ran 64 external collectors.
 The run resumed revision 2,136 with its AdamW state. Each stage trained for 30 minutes at 0-ply with BF16, batches of 32 trajectories, and up to 20 decisions per trajectory.
