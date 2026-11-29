@@ -165,30 +165,32 @@ The evaluator does not mutate its inputs.
 
 `python -m src.cli.arena --league` compares checkpoints on the same cold deals with mirrored seats. It reports Bradley-Terry Elo and zero-sum net deadwood points per seat at two, three, and four players by default. No reference bots play in the league. After the optional solo curriculum, the trainer weighs cold results by cross-policy comparisons and refreshes the learner's KL anchor when it promotes `best-model.pt`.
 
-The selection league on seed `3_000_000` selected **Phase 8 Stage 4** as `locked-gt.pt` before the cold holdouts.
-The cold league on seed `3_400_000` ran 17,920 mirrored matches at two, three, and four seats.
+The selection league on seed `4_000_000` selected **Phase 9 Stage 4** as `locked-gt.pt` before the cold holdouts.
+The cold league on seed `4_400_000` ran 18,432 mirrored matches at two, three, and four seats.
 The untrained checkpoint anchors Elo at 1,000. Positive net deadwood means the checkpoint gained points.
 
 | Checkpoint | Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Locked checkpoint (Phase 8 Stage 4) | 1616.0 | +24.36 | 32.13% | 30.80 | 41.94 |
-| Phase 7 lock | 1604.1 | +22.20 | 30.24% | 31.67 | 43.05 |
-| Learning gate lock | 1559.4 | +13.08 | 20.54% | 32.86 | 47.95 |
-| Two-learner zero-sum | 1542.0 | +11.51 | 18.84% | 32.46 | 48.68 |
-| Single-VM 0-ply gate | 1525.7 | +8.26 | 17.41% | 32.56 | 50.45 |
-| AdamW resume | 1439.1 | -4.35 | 12.29% | 35.22 | 54.30 |
-| Potential and subsampling | 1338.6 | -22.83 | 6.57% | 40.80 | 59.63 |
-| Untrained (rev 0) | 1000.0 | -52.22 | 0.17% | 40.77 | 99.19 |
+| Locked checkpoint (Phase 9 Stage 4) | 1633.9 | +22.33 | 33.28% | 30.80 | 41.43 |
+| Phase 8 Stage 4 | 1630.3 | +22.02 | 31.64% | 30.78 | 42.10 |
+| Phase 7 lock | 1609.5 | +18.79 | 28.89% | 31.36 | 43.65 |
+| Learning gate lock | 1553.8 | +9.85 | 20.38% | 32.71 | 48.68 |
+| Two-learner zero-sum | 1550.3 | +9.15 | 19.10% | 32.04 | 48.46 |
+| Single-VM 0-ply gate | 1522.7 | +5.01 | 16.74% | 32.91 | 49.79 |
+| AdamW resume | 1439.4 | -8.98 | 11.43% | 34.92 | 54.29 |
+| Potential and subsampling | 1333.3 | -25.80 | 6.47% | 40.73 | 60.38 |
+| Untrained (rev 0) | 1000.0 | -52.36 | 0.22% | 35.13 | 98.97 |
 
-The 0-ply solo holdout reused the same 1,000 cold 21-card deals across checkpoints, starting at seed `3_800_000`.
+The 0-ply solo holdout used the same 1,000 cold 21-card deals for every checkpoint, starting at seed `4_800_000`.
 
 | Checkpoint | Declarations | Win rate | Mean utility |
 | --- | ---: | ---: | ---: |
-| Locked checkpoint (Phase 8 Stage 4) | 666/1,000 | 66.60% | +0.5238 |
-| Phase 7 lock | 618/1,000 | 61.80% | +0.4552 |
-| Learning gate lock | 577/1,000 | 57.70% | +0.3905 |
-| Two-learner zero-sum | 561/1,000 | 56.10% | +0.3698 |
-| Single-VM 0-ply gate | 501/1,000 | 50.10% | +0.2773 |
+| Locked checkpoint (Phase 9 Stage 4) | 667/1,000 | 66.70% | +0.5255 |
+| Phase 8 Stage 4 | 658/1,000 | 65.80% | +0.5127 |
+| Phase 7 lock | 623/1,000 | 62.30% | +0.4594 |
+| Learning gate lock | 565/1,000 | 56.50% | +0.3747 |
+| Two-learner zero-sum | 561/1,000 | 56.10% | +0.3687 |
+| Single-VM 0-ply gate | 501/1,000 | 50.10% | +0.2785 |
 
 See the [training guide](TRAINING.md) for commands, defaults, and the token layout.
 

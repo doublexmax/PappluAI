@@ -309,6 +309,78 @@ The untrained checkpoint anchors Elo at 1,000. Positive net deadwood means the c
 The 0-ply solo holdout used the same 500 cold deals for every checkpoint, starting at seed `1_800_000`.
 Locked checkpoint declared on 287 of 500 deals; Top training stage declared on 287 of 500 deals; Cluster 0-ply zero-sum declared on 277 of 500 deals; Single-VM 0-ply gate declared on 263 of 500 deals.
 
+### Phase 9 training and unseen deals
+
+Phase 9 resumed the Phase 8 lock at revision 6,654 with its AdamW state. Six `Standard_D16als_v6` VMs provided 96 AMD EPYC Genoa vCPUs with AVX-512 BF16. Two learner VMs ran four Gloo ranks. Four actor VMs ran 64 collectors.
+Each stage had a 29-minute training budget. Each rank used batches of 32 trajectories with up to 28 decisions each. Curriculum deals were capped at distance four.
+
+| Stage | Revisions | Seats | Learning rate | Eta | Curriculum | Champion mix | Updates/s | Collected decisions/s | Trained decisions/s | Learner CPU | Actor CPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 6,654 to 7,122 | 1, 2, 3, 4 | `1.2e-05` | 0.012 | 6% | 40% | 0.267 | 7,137.1 | 942.9 | 83.5% | 98.3% |
+| 2 | 7,122 to 7,596 | 1, 2, 3, 4 | `9e-06` | 0.012 | 3% | 45% | 0.270 | 7,224.8 | 954.8 | 83.0% | 98.3% |
+| 3 | 7,596 to 8,058 | 2, 3, 4 | `6e-06` | 0.015 | 1% | 50% | 0.262 | 6,709.4 | 919.1 | 85.1% | 98.3% |
+| 4 | 8,058 to 8,514 | 2, 3, 4 | `3e-06` | 0.015 | 0% | 50% | 0.261 | 6,660.3 | 927.2 | 84.3% | 98.3% |
+
+Rates are one observation per stage. Collected decisions include work the learner did not train on. CPU means average the per-host busy samples taken every 30 seconds.
+
+Each check-in used 384 mirrored matches against the current champion. A checkpoint replaced the champion only if its Elo exceeded 1,000 and its net deadwood per seat was nonnegative. A promotion also copied the learner weights into the KL anchor before the next stage.
+
+| Stage | Check-in seed | Candidate Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood | Champion after check-in |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 3,900,000 | 1002.3 | +1.01 | 25.77% | 27.57 | 42.48 | Phase 9 Stage 1 |
+| 2 | 3,920,000 | 1004.2 | +1.61 | 27.31% | 27.93 | 41.08 | Phase 9 Stage 2 |
+| 3 | 3,940,000 | 997.7 | +0.08 | 27.01% | 28.59 | 41.79 | Phase 9 Stage 2 |
+
+Stage 4 went straight to selection.
+
+#### Selection on seed 4,000,000
+
+Selection selected **Phase 9 Stage 4** at revision 8,514 after 5,760 mirrored matches. The Phase 8 lock anchors selection Elo at 1,000. Overall Elo ranks first, and net deadwood per seat breaks ties.
+The run saved the chosen weights as `locked-gt.pt` and the matching optimizer state as `locked-gt-state.pt` before either holdout.
+
+| Checkpoint | Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Locked checkpoint (Phase 9 Stage 4) | 1016.8 | +1.11 | 26.52% | 27.44 | 43.02 |
+| Phase 9 Stage 2 | 1011.7 | +1.14 | 26.59% | 27.81 | 42.56 |
+| Phase 9 Stage 3 | 1010.7 | +0.77 | 25.72% | 27.51 | 43.02 |
+| Phase 9 Stage 1 | 1001.5 | -0.71 | 25.49% | 27.02 | 44.97 |
+| Phase 8 Stage 4 | 1000.0 | -2.31 | 24.05% | 27.33 | 44.71 |
+
+Mean winning turn counts only the declaring seat's turns. Losing deadwood averages penalty points for seats that did not declare, including seats in games with no declaration.
+
+#### Cold holdouts on seeds 4,400,000 and 4,800,000
+
+The cold league on seed `4_400_000` ran 18,432 mirrored matches at two, three, and four seats.
+The untrained checkpoint anchors Elo at 1,000. Positive net deadwood means the checkpoint gained points.
+
+| Checkpoint | Elo | 2p Elo | 3p Elo | 4p Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Locked checkpoint (Phase 9 Stage 4) | 1633.9 | 1564.3 | 1667.2 | 1625.4 | +22.33 | 33.28% | 30.80 | 41.43 |
+| Phase 8 Stage 4 | 1630.3 | 1560.5 | 1647.4 | 1629.9 | +22.02 | 31.64% | 30.78 | 42.10 |
+| Phase 7 lock | 1609.5 | 1534.4 | 1625.5 | 1610.0 | +18.79 | 28.89% | 31.36 | 43.65 |
+| Learning gate lock | 1553.8 | 1466.8 | 1580.2 | 1550.2 | +9.85 | 20.38% | 32.71 | 48.68 |
+| Two-learner zero-sum | 1550.3 | 1491.0 | 1576.5 | 1544.4 | +9.15 | 19.10% | 32.04 | 48.46 |
+| Single-VM 0-ply gate | 1522.7 | 1454.7 | 1550.5 | 1516.7 | +5.01 | 16.74% | 32.91 | 49.79 |
+| AdamW resume | 1439.4 | 1373.9 | 1468.3 | 1432.6 | -8.98 | 11.43% | 34.92 | 54.29 |
+| Potential and subsampling | 1333.3 | 1234.7 | 1353.6 | 1333.5 | -25.80 | 6.47% | 40.73 | 60.38 |
+| Untrained (rev 0) | 1000.0 | 1000.0 | 1000.0 | 1000.0 | -52.36 | 0.22% | 35.13 | 98.97 |
+
+The 0-ply solo holdout used the same 1,000 cold 21-card deals for every checkpoint, starting at seed `4_800_000`.
+Each deal allows up to 60 turns. A win is a valid declaration.
+
+| Checkpoint | Declarations | Win rate | Mean utility |
+| --- | ---: | ---: | ---: |
+| Locked checkpoint (Phase 9 Stage 4) | 667/1,000 | 66.70% | +0.5255 |
+| Phase 8 Stage 4 | 658/1,000 | 65.80% | +0.5127 |
+| Phase 7 lock | 623/1,000 | 62.30% | +0.4594 |
+| Learning gate lock | 565/1,000 | 56.50% | +0.3747 |
+| Two-learner zero-sum | 561/1,000 | 56.10% | +0.3687 |
+| Single-VM 0-ply gate | 501/1,000 | 50.10% | +0.2785 |
+
+On the same deals, the locked checkpoint changed the solo declaration rate by +0.90 percentage points against the Phase 8 lock. The paired 95% interval was -1.30 to +3.00 points.
+
+The three check-ins, selection league, cold league, and solo holdout use disjoint deal seeds. The audit found no overlap with seeds in earlier evaluation receipts.
+
 ### Phase 8 training and unseen deals
 
 Phase 8 resumed the Phase 7 lock at revision 4,506 with its AdamW state. Six `Standard_D16als_v6` VMs provided 96 AMD EPYC Genoa vCPUs with AVX-512 BF16. Two learners ran four Gloo ranks. Four actor VMs ran 64 collectors.
