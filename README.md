@@ -165,17 +165,28 @@ The evaluator does not mutate its inputs.
 
 `python -m src.cli.arena --league` compares checkpoints on the same cold deals with mirrored seats. It reports Bradley-Terry Elo and zero-sum net deadwood points per seat at two, three, and four players by default. No reference bots play in the league. After the optional solo curriculum, the trainer weighs cold results by cross-policy comparisons and refreshes the learner's KL anchor when it promotes `best-model.pt`.
 
-A seed `800_000` league selected **Stage 1** as `locked-gt.pt` before the cold holdouts.
-The seed `1_600_000` league ran 7,680 mirrored matches. Its untrained checkpoint anchors Elo at 1,000.
+The selection league on seed `2_000_000` selected **Stage 4** as `locked-gt.pt` before the cold holdouts.
+The cold league on seed `2_400_000` ran 16,128 mirrored matches at two, three, and four seats.
+The untrained checkpoint anchors Elo at 1,000. Positive net deadwood means the checkpoint gained points.
 
 | Checkpoint | Elo | Net deadwood per seat | Declarations per seat |
 | --- | ---: | ---: | ---: |
-| Learning-fix candidate | 1554.8 | +22.05 | 21.88% |
-| Cluster 0-ply zero-sum | 1545.7 | +20.39 | 19.65% |
-| Single-VM 0-ply gate | 1520.1 | +14.76 | 16.99% |
-| AdamW resume | 1442.0 | +3.27 | 12.34% |
-| Potential and subsampling | 1327.0 | -15.65 | 6.88% |
-| Untrained (rev 0) | 1000.0 | -44.82 | 0.12% |
+| Locked checkpoint (Stage 4) | 1579.0 | +26.57 | 31.37% |
+| Prior locked checkpoint | 1533.2 | +16.75 | 20.49% |
+| Two-learner zero-sum | 1519.8 | +15.28 | 19.17% |
+| Single-VM 0-ply gate | 1497.5 | +11.77 | 17.37% |
+| AdamW resume | 1411.9 | -1.65 | 12.02% |
+| Potential and subsampling | 1306.8 | -19.94 | 6.58% |
+| Untrained (rev 0) | 1000.0 | -48.79 | 0.15% |
+
+The 0-ply solo holdout used the same 1,000 cold 21-card deals for every checkpoint, starting at seed `2_800_000`.
+
+| Checkpoint | Declarations | Win rate | Mean utility |
+| --- | ---: | ---: | ---: |
+| Locked checkpoint (Stage 4) | 602/1,000 | 60.20% | +0.4312 |
+| Prior locked checkpoint | 543/1,000 | 54.30% | +0.3427 |
+| Two-learner zero-sum | 533/1,000 | 53.30% | +0.3286 |
+| Single-VM 0-ply gate | 491/1,000 | 49.10% | +0.2640 |
 
 See the [training guide](TRAINING.md) for commands, defaults, and the token layout.
 
