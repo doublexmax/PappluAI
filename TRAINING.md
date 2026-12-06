@@ -142,6 +142,73 @@ A declaration pays the winner the sum of everyone else's deadwood. The other sea
 
 `Trainer.evaluate()` compares the learner to `best-model.pt` at the configured multiplayer counts. Solo-only runs compare declarations and then deadwood on identical seeds. The trainer promotes a checkpoint only if its comparison-weighted placement score exceeds 50% and its seat-weighted mean net deadwood is nonnegative. These checks do not use a reference bot.
 
+### Phase 11 pure self-play and cold holdouts
+
+Four `Standard_D16als_v6` VMs provided 64 AMD EPYC Genoa vCPUs with AVX-512 BF16. One learner VM ran two Gloo ranks. The other three VMs ran 48 collectors over private network links.
+
+The learner resumed the Phase 10 checkpoint at revision 9,430 with all 32 AdamW moment slots. Each stage requested 46 minutes of ordinary 0-ply self-play at two, three, and four seats. Each rank sampled 32 trajectories with up to 28 decisions per trajectory. The learner synchronized weights every two updates. Check-ins did not change the collection policy or the next stage's state.
+
+| Stage | Revisions | Learning rate | Updates/s | Collected decisions/s | Trained decisions/s | Trained decisions | Learner CPU | Mean actor CPU | Dropped batches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9,430 to 10,396 | `1.5e-05` | 0.350 | 7,835.3 | 621.9 | 1,717,552 | 91.2% | 99.6% | 0 |
+| 2 | 10,396 to 11,408 | `1e-05` | 0.366 | 7,947.8 | 649.3 | 1,793,682 | 91.8% | 98.9% | 0 |
+| 3 | 11,408 to 12,424 | `6e-06` | 0.368 | 7,977.4 | 650.9 | 1,797,512 | 91.7% | 98.9% | 0 |
+
+Rates cover one run per stage. Collected decisions count inputs to the learner, not just the decisions used in updates. CPU numbers average samples of host utilization. The three stages are successive checkpoints, not repeated benchmarks.
+
+Each check-in played 384 mirrored matches against the Phase 9 checkpoint. Stage 3 went straight to selection.
+
+| Stage | Seed | Candidate Elo | Placement score | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood | Check-in leader |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5,900,000 | 993.9 | 49.12% | -1.12 | 24.54% | 28.86 | 43.91 | Phase 9 checkpoint |
+| 2 | 5,920,000 | 1017.2 | 52.47% | +1.76 | 27.16% | 28.24 | 42.60 | Phase 11 stage 2 |
+
+#### Selection on seed 6,000,000
+
+Seed `6_000_000` ranked five checkpoints in 3,840 mirrored matches. Phase 11 stage 3 won selection at revision 12,424. The run saved its weights as `locked-gt.pt`. The holdouts tested the selected checkpoint without changing it. The run saved the matching optimizer state as `locked-gt-state.pt` before either holdout. The Phase 9 checkpoint anchors selection at 1,000 Elo. Net deadwood per seat breaks Elo ties.
+
+| Checkpoint | Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Phase 11 stage 3 (selected) | 1021.1 | +2.49 | 27.78% | 26.60 | 43.07 |
+| Phase 11 stage 2 | 1020.4 | +2.48 | 26.62% | 27.08 | 42.52 |
+| Phase 11 stage 1 | 1001.4 | -1.16 | 24.00% | 26.76 | 44.17 |
+| Phase 10 starting checkpoint | 1000.2 | -1.65 | 24.46% | 26.44 | 45.02 |
+| Phase 9 checkpoint | 1000.0 | -2.16 | 25.04% | 27.23 | 44.41 |
+
+All three new stages and the two controls played the same selection protocol. Mean winning turn counts only declarations. Losing deadwood counts all other seats, including seats in expired games.
+
+#### Cold holdouts on seeds 6,400,000 and 6,800,000
+
+The cold league on seed `6_400_000` ran 17,600 mirrored matches across 55 checkpoint pairs, with 20 new deals per pair and player count. The untrained checkpoint anchors Elo at 1,000. The league used cold 0-ply play with two, three, and four seats.
+
+| Checkpoint | Elo | 2p Elo | 3p Elo | 4p Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Phase 11 stage 3 (selected) | 1638.1 | 1575.6 | 1633.7 | 1646.4 | +21.23 | 32.96% | 28.88 | 40.23 |
+| Phase 9 checkpoint | 1620.0 | 1583.3 | 1634.0 | 1617.0 | +18.85 | 32.24% | 29.62 | 42.10 |
+| Phase 8 checkpoint | 1607.0 | 1550.2 | 1604.8 | 1613.7 | +17.07 | 30.63% | 30.72 | 42.16 |
+| Phase 10 starting checkpoint | 1603.0 | 1569.9 | 1590.3 | 1613.0 | +16.55 | 27.89% | 29.57 | 43.88 |
+| Phase 7 checkpoint | 1586.4 | 1522.5 | 1578.3 | 1596.6 | +13.30 | 26.28% | 31.48 | 43.22 |
+| Learning checkpoint | 1539.8 | 1473.3 | 1541.0 | 1545.5 | +5.31 | 18.76% | 31.84 | 47.79 |
+| Two-learner zero-sum checkpoint | 1533.6 | 1481.5 | 1522.8 | 1544.2 | +5.07 | 18.56% | 31.65 | 48.40 |
+| Single-VM zero-ply checkpoint | 1502.9 | 1486.1 | 1502.3 | 1505.3 | +0.19 | 16.02% | 31.92 | 50.89 |
+| AdamW resume | 1437.5 | 1394.1 | 1443.2 | 1438.9 | -11.27 | 11.69% | 34.84 | 53.57 |
+| Potential and subsampling | 1304.6 | 1242.5 | 1303.4 | 1311.0 | -30.45 | 5.81% | 39.53 | 61.52 |
+| Untrained, revision 0 | 1000.0 | 1000.0 | 1000.0 | 1000.0 | -55.86 | 0.24% | 38.31 | 99.22 |
+
+The 0-ply solo holdout starting at seed `6_800_000` ran 1,000 fresh 21-card deals per checkpoint, with at most 60 turns per deal. Every checkpoint played the same deals. A completion is a valid declaration.
+
+| Checkpoint | Completions | Completion rate | Mean utility |
+| --- | ---: | ---: | ---: |
+| Phase 11 stage 3 (selected) | 661/1,000 | 66.10% | +0.5181 |
+| Phase 10 starting checkpoint | 657/1,000 | 65.70% | +0.5100 |
+| Phase 9 checkpoint | 656/1,000 | 65.60% | +0.5086 |
+| Phase 8 checkpoint | 621/1,000 | 62.10% | +0.4578 |
+| Phase 7 checkpoint | 589/1,000 | 58.90% | +0.4092 |
+
+Phase 11 stage 3 (selected) changed the solo completion rate by +0.40 percentage points against the Phase 10 starting checkpoint. The paired 95% interval ran from -2.30 to +3.20 points.
+
+The check-ins, selection, multiplayer holdout, and solo holdout use disjoint deal seeds. Neither holdout changed the selected checkpoint.
+
 ### Pure self-play on fresh deals
 
 Two local Gloo ranks shared one 16-vCPU learner. Three private 16-vCPU VMs ran 16 collectors each. The learner resumed revision 8,514 and preserved all 32 AdamW moment slots when the trainer state was converted to version 20.

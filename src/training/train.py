@@ -910,11 +910,12 @@ class Trainer:
             )
             for players in counts
         ]
-        mean_score = sum(row.score * row.comparisons for row in rows) / sum(row.comparisons for row in rows)
+        doubled = sum(round(2 * row.score * row.comparisons) for row in rows)
+        total_comparisons = sum(row.comparisons for row in rows)
         mean_net = math.fsum(row.net_points * row.seats_per_policy for row in rows) / sum(
             row.seats_per_policy for row in rows
         )
-        promote = mean_score > 0.5 and mean_net >= 0.0
+        promote = doubled > total_comparisons and mean_net >= 0.0
         self.validation = {"best": [asdict(row) for row in rows], "promoted": promote, "version": self.learner.version}
         if promote:
             self._save()

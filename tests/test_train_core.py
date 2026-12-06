@@ -292,20 +292,25 @@ class TestTrainingCore(unittest.TestCase):
             ((0.47, 0.515), (0, 0), True),
             ((0.47, 0.61), (-1, -2), False),
             ((0.50, 0.51), (-2, 1), True),
+            ((15 / 28, 46 / 168, 205 / 336), (1, 1, 1), False),
         )
         for scores, points, promoted in cases:
+            counts = (2, 3, 4) if len(scores) == 3 else (2, 4)
+
             def match(candidate, best, game, players, deals, seed, **kwargs):
-                i = (2, 4).index(players)
+                i = counts.index(players)
                 return HeadToHead(
-                    players, deals, deals * (2 if players == 2 else 8), scores[i], points[i], 0,
-                    0, 0, None, 25, None, 25, deals * (2 if players == 2 else 24), deals * players**2,
+                    players, deals, deals * 2 * (1 if players == 2 else players), scores[i], points[i], 0,
+                    0, 0, None, 25, None, 25, deals * (2 if players == 2 else 2 * players * (players - 1)),
+                    deals * (2 if players == 2 else players**2),
                 )
 
             with self.subTest(scores=scores, points=points), TemporaryDirectory() as directory:
                 root = Path(directory)
                 game = GameConfig(cards_in_hand=3, required_sequences=1, max_turns=1)
                 trainer = Trainer.open(root, {
-                    "game": game.to_dict(), "torch_threads": 1, "plan": {"player_counts": (1, 2, 4)},
+                    "game": game.to_dict(), "torch_threads": 1, "eval_deals": 7 if len(counts) == 3 else 64,
+                    "plan": {"player_counts": (1, *counts)},
                 }, spec=TINY)
                 trainer.learner.version = 2
                 initial = trainer.learner.online.value.bias.detach().clone()
@@ -315,7 +320,7 @@ class TestTrainingCore(unittest.TestCase):
                     result = trainer.evaluate()
                 self.assertEqual(result["promoted"], promoted)
                 self.assertEqual([(row["players"], row["score"]) for row in result["best"]],
-                                 list(zip((2, 4), scores)))
+                                 list(zip(counts, scores)))
                 best = load_checkpoint(root / "best-model.pt", SCHEMA)
                 self.assertEqual(best.version, 2 if promoted else 0)
                 state = torch.load(root / "latest-state.pt", weights_only=True)

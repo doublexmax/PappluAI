@@ -167,16 +167,29 @@ The evaluator does not mutate its inputs.
 
 ### Cold validation
 
-The second pure self-play stage won selection on seed `5_000_000` in 1,536 mirrored matches. Its revision 9,430 checkpoint was locked before the holdouts. The starting checkpoint led it on seed `5_400_000`, which ran 17,280 mirrored matches at two, three, and four seats.
+Seed `6_000_000` ranked five checkpoints in 3,840 mirrored matches. Phase 11 stage 3 won selection at revision 12,424. The run saved its weights as `locked-gt.pt`. The holdouts tested the selected checkpoint without changing it.
 
-| Checkpoint | Holdout Elo | Declarations per seat | Mean winning turn | Losing deadwood |
-| --- | ---: | ---: | ---: | ---: |
-| Starting checkpoint | 1605.7 | 32.46% | 29.82 | 42.02 |
-| Selected checkpoint | 1593.4 | 28.67% | 30.19 | 43.27 |
+The multiplayer holdout ranked 11 checkpoints on seed `6_400_000` in 17,600 mirrored matches. These are the leading checkpoint and the recent selection controls.
 
-On the same 1,000 cold 21-card solo deals starting at seed `5_800_000`, the selected checkpoint completed 690 hands and the starting checkpoint completed 684. The paired 95% confidence interval for the difference includes zero.
+| Checkpoint | Elo | Net deadwood per seat | Declarations per seat | Mean winning turn | Losing deadwood |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Phase 11 stage 3 (selected) | 1638.1 | +21.23 | 32.96% | 28.88 | 40.23 |
+| Phase 9 checkpoint | 1620.0 | +18.85 | 32.24% | 29.62 | 42.10 |
+| Phase 10 starting checkpoint | 1603.0 | +16.55 | 27.89% | 29.57 | 43.88 |
 
-See the [training guide](TRAINING.md) for commands, defaults, and the [full cold validation results](TRAINING.md#pure-self-play-on-fresh-deals).
+Each solo checkpoint played the same 1,000 cold 21-card deals starting at seed `6_800_000`. Each deal allowed 60 turns.
+
+| Checkpoint | Completions | Completion rate | Mean utility |
+| --- | ---: | ---: | ---: |
+| Phase 11 stage 3 (selected) | 661/1,000 | 66.10% | +0.5181 |
+| Phase 10 starting checkpoint | 657/1,000 | 65.70% | +0.5100 |
+| Phase 9 checkpoint | 656/1,000 | 65.60% | +0.5086 |
+| Phase 8 checkpoint | 621/1,000 | 62.10% | +0.4578 |
+| Phase 7 checkpoint | 589/1,000 | 58.90% | +0.4092 |
+
+Phase 11 stage 3 (selected) changed the solo completion rate by +0.40 percentage points against the Phase 10 starting checkpoint. The paired 95% interval ran from -2.30 to +3.20 points.
+
+See the [training guide](TRAINING.md#phase-11-pure-self-play-and-cold-holdouts) for all multiplayer standings and stage metrics.
 
 ## Verification
 
